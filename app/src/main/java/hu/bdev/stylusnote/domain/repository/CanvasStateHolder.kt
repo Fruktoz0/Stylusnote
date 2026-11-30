@@ -10,6 +10,7 @@ import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
 import hu.bdev.stylusnote.core.hardware.StylusPointSample
 import hu.bdev.stylusnote.core.hardware.toStrokeInputBatch
+import hu.bdev.stylusnote.core.math.CellAutoFitEngine
 import hu.bdev.stylusnote.core.math.DocPoint
 import hu.bdev.stylusnote.core.math.DocRect
 import hu.bdev.stylusnote.core.math.ShapeMeta
@@ -44,6 +45,15 @@ data class CombinedDuplicateResult(
     val duplicatedStrokes: List<IndexedDryStroke>,
     val duplicatedObjects: List<PageObject>,
     val affectedBounds: DocRect?
+)
+
+/** Result of auto-fitting strokes into a table/PDF cell and optionally growing a table row. */
+data class CellAutoFitCommitResult(
+    val action: CanvasAction,
+    val affectedBounds: DocRect,
+    val finalCellBounds: DocRect,
+    val updatedTable: PageObject.TableObject?,
+    val didGrowTableRow: Boolean
 )
 
 /**
@@ -1396,6 +1406,176 @@ class CanvasStateHolder(
             )
         }
         return result
+    }
+
+    /**
+     * Auto-fits [strokeIds] inside [cellBounds] (PDF box or [PageObject.TableObject] cell).
+     * When [targetTableId] and [targetTableRow] are supplied, grows that row first if vertical
+     * multi-line ink exceeds it (up to 3x base row height / [maxPageBottomPt]), shifts lower-row
+     * table ink downward cleanly, and shrinks/re-centers the active strokes proportionally if they
+     * still exceed horizontal width or the row height cap — all inside one atomic Undo/Redo step.
+     */
+    fun applyCellAutoFitAndRowGrow(
+        strokeIds: Collection<String>,
+        cellBounds: DocRect,
+        targetTableId: String? = null,
+        targetTableRow: Int? = null,
+        targetTableCol: Int? = null,
+        maxPageBottomPt: Float = Float.MAX_VALUE,
+        paddingPt: Float = 3f
+    ): CellAutoFitCommitResult? {
+        val targetIdSet = strokeIds.distinct().toSet()
+        if (targetIdSet.isEmpty()) return null
+
+        val snapshot = synchronized(stateLock) {
+            val active = targetIdSet.mapNotNull { strokesById[it] }.filter { !it.isHighlighter }
+            if (active.isEmpty()) return null
+            val table = targetTableId?.let { objectsById[it] as? PageObject.TableObject }
+            val otherStrokes = if (table != null) {
+                strokesById.values.filter { !it.isHighlighter && it.id !in targetIdSet }
+            } else {
+                emptyList()
+            }
+            Triple(active, table, otherStrokes)
+        }
+        val activeStrokes = snapshot.first
+        val initialTable = snapshot.second
+        val otherStrokes = snapshot.third
+
+        val groupBounds = mergeBounds(activeStrokes.map { it.bounds }) ?: return null
+        val subActions = ArrayList<CanvasAction>(3)
+
+        var effectiveCellBounds = cellBounds
+        var updatedTable: PageObject.TableObject? = null
+        var didGrowTableRow = false
+        var lowerRowShiftTuple: Triple<List<IndexedDryStroke>, List<IndexedDryStroke>, AffineTransform2D>? = null
+
+        if (initialTable != null && targetTableRow != null && targetTableCol != null) {
+            val rowIdx = targetTableRow.coerceIn(0, initialTable.rows - 1)
+            val colIdx = targetTableCol.coerceIn(0, initialTable.columns - 1)
+            val currentCellRect = initialTable.cellBounds(rowIdx, colIdx)
+            effectiveCellBounds = currentCellRect
+
+            val requiredHeightPt = groupBounds.heightPt + paddingPt * 2f
+            if (requiredHeightPt > currentCellRect.heightPt + 0.5f ||
+                groupBounds.bottomPt > currentCellRect.bottomPt - paddingPt + 0.5f
+            ) {
+                val baseRowH = (initialTable.bounds.heightPt / initialTable.rows.toFloat()).coerceAtLeast(18f)
+                val maxGrowthByPage = if (maxPageBottomPt.isFinite()) {
+                    (maxPageBottomPt - 16f - initialTable.bounds.bottomPt + currentCellRect.heightPt)
+                        .coerceAtLeast(currentCellRect.heightPt)
+                } else {
+                    baseRowH * 3.0f
+                }
+                val maxRowH = min(baseRowH * 3.0f, maxGrowthByPage).coerceAtLeast(currentCellRect.heightPt)
+                val contentSpanFromCellTop = max(
+                    groupBounds.heightPt + paddingPt * 2f,
+                    (groupBounds.bottomPt - currentCellRect.topPt) + paddingPt
+                )
+                val desiredRowH = contentSpanFromCellTop.coerceIn(currentCellRect.heightPt, maxRowH)
+                if (desiredRowH > currentCellRect.heightPt + 1.0f) {
+                    val (grownTable, deltaY) = initialTable.withRowHeight(rowIdx, desiredRowH)
+                    if (deltaY > 1.0f) {
+                        updatedTable = grownTable
+                        didGrowTableRow = true
+                        effectiveCellBounds = grownTable.cellBounds(rowIdx, colIdx)
+                        val lowerRegion = DocRect(
+                            leftPt = initialTable.bounds.leftPt - 2f,
+                            topPt = currentCellRect.bottomPt - 1.5f,
+                            rightPt = initialTable.bounds.rightPt + 2f,
+                            bottomPt = initialTable.bounds.bottomPt + 2f
+                        )
+                        val lowerBefore = otherStrokes.filter { s ->
+                            (s.attachedObjectId == initialTable.id || s.bounds.intersects(lowerRegion)) &&
+                                s.bounds.centerYPt >= currentCellRect.bottomPt - 1.5f
+                        }
+                        if (lowerBefore.isNotEmpty()) {
+                            val shiftAffine = AffineTransform2D.translation(0f, deltaY)
+                            val lowerAfter = buildTransformedStrokeEntries(lowerBefore, shiftAffine)
+                            if (lowerAfter.size == lowerBefore.size) {
+                                lowerRowShiftTuple = Triple(lowerBefore, lowerAfter, shiftAffine)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val fit = CellAutoFitEngine.computeAutoFitAffine(
+            contentBounds = groupBounds,
+            cellBounds = effectiveCellBounds,
+            paddingPt = paddingPt
+        )
+        val fittedStrokes = if (fit.needsTransform) {
+            buildTransformedStrokeEntries(activeStrokes, fit.affine)
+        } else {
+            emptyList()
+        }
+
+        synchronized(stateLock) {
+            if (updatedTable != null && initialTable != null) {
+                val liveTable = objectsById[initialTable.id] as? PageObject.TableObject
+                if (liveTable != null) {
+                    objectsById[updatedTable.id] = updatedTable
+                    subActions.add(CanvasAction.UpdatedObject(beforeObject = liveTable, afterObject = updatedTable))
+                } else {
+                    updatedTable = null
+                    didGrowTableRow = false
+                }
+            }
+            if (lowerRowShiftTuple != null) {
+                val (beforeLower, afterLower, shiftAffine) = lowerRowShiftTuple
+                val liveLowerBefore = beforeLower.mapNotNull { strokesById[it.id] }
+                if (liveLowerBefore.size == afterLower.size && afterLower.isNotEmpty()) {
+                    removeStrokesByIdLocked(liveLowerBefore.map { it.id })
+                    insertStrokesLocked(afterLower)
+                    for (item in afterLower) {
+                        shapeMetaById[item.id]?.let { shapeMetaById[item.id] = it.transform(shiftAffine) }
+                    }
+                    subActions.add(
+                        CanvasAction.TransformedStrokes(
+                            strokeIds = afterLower.map { it.id },
+                            beforeStrokes = liveLowerBefore,
+                            afterStrokes = afterLower,
+                            transform = shiftAffine
+                        )
+                    )
+                }
+            }
+            if (fit.needsTransform && fittedStrokes.size == activeStrokes.size && fittedStrokes.isNotEmpty()) {
+                val liveActiveBefore = activeStrokes.mapNotNull { strokesById[it.id] }
+                if (liveActiveBefore.size == fittedStrokes.size) {
+                    removeStrokesByIdLocked(liveActiveBefore.map { it.id })
+                    insertStrokesLocked(fittedStrokes)
+                    for (item in fittedStrokes) {
+                        shapeMetaById[item.id]?.let { shapeMetaById[item.id] = it.transform(fit.affine) }
+                    }
+                    subActions.add(
+                        CanvasAction.TransformedStrokes(
+                            strokeIds = fittedStrokes.map { it.id },
+                            beforeStrokes = liveActiveBefore,
+                            afterStrokes = fittedStrokes,
+                            transform = fit.affine
+                        )
+                    )
+                }
+            }
+            if (subActions.isEmpty()) return null
+            val undoAction = if (subActions.size == 1) {
+                subActions.first()
+            } else {
+                CanvasAction.CompositeAction(subActions, "Cella-igazítás")
+            }
+            pushUndoActionLocked(undoAction)
+            val bounds = undoAction.affectedBounds ?: effectiveCellBounds
+            return CellAutoFitCommitResult(
+                action = undoAction,
+                affectedBounds = bounds,
+                finalCellBounds = effectiveCellBounds,
+                updatedTable = updatedTable,
+                didGrowTableRow = didGrowTableRow
+            )
+        }
     }
 
     /**

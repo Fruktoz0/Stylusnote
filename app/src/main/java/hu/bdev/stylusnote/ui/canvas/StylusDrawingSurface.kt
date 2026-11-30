@@ -93,6 +93,7 @@ import hu.bdev.stylusnote.core.hardware.onHoverEvent
 import hu.bdev.stylusnote.core.hardware.onTouchEvent
 import hu.bdev.stylusnote.core.hardware.toStrokeInputBatch
 import hu.bdev.stylusnote.core.math.CanvasTransformMatrix
+import hu.bdev.stylusnote.core.math.CellAutoFitEngine
 import hu.bdev.stylusnote.core.math.ColorLuminanceInverter
 import hu.bdev.stylusnote.core.math.ContinuousPageLayout
 import hu.bdev.stylusnote.core.math.DocPoint
@@ -100,6 +101,7 @@ import hu.bdev.stylusnote.core.math.DocRect
 import hu.bdev.stylusnote.core.math.OledStrokeRenderCache
 import hu.bdev.stylusnote.core.math.OneEuroFilter
 import hu.bdev.stylusnote.core.math.PageLayoutSlot
+import hu.bdev.stylusnote.core.math.PdfCellGeometryDetector
 import hu.bdev.stylusnote.core.math.SavedViewportAnchor
 import hu.bdev.stylusnote.core.math.ScrollFlingState
 import hu.bdev.stylusnote.core.math.ShapeRecognizer
@@ -242,6 +244,15 @@ private data class WetStrokeMeta(
     val canonicalColorArgb: Int,
     val holdToSnapEnabled: Boolean,
     val targetPageId: String? = null
+)
+
+private data class ActiveCellFitSession(
+    val pageId: String?,
+    val cellBoundsLocal: DocRect,
+    val tableId: String?,
+    val tableRow: Int?,
+    val tableCol: Int?,
+    val strokeIds: LinkedHashSet<String> = LinkedHashSet()
 )
 
 private class LassoSelectionRuntime {
@@ -412,6 +423,7 @@ fun StylusDrawingSurface(
     onStrokeCommittedInPage: (pageId: String?) -> Unit = {},
     lassoClipboard: SelectionTransferSnapshot? = null,
     onLassoClipboardChanged: (SelectionTransferSnapshot?) -> Unit = {},
+    cellAutoFitEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStylusSurfacePalette.current
@@ -735,6 +747,7 @@ fun StylusDrawingSurface(
                 onCursorScreenPositionChanged
             var onStrokeCommittedInPageCallback: (String?) -> Unit =
                 onStrokeCommittedInPage
+            var latestCellAutoFitEnabled: Boolean = cellAutoFitEnabled
         }
     }.apply {
         config = brushConfig
@@ -781,6 +794,180 @@ fun StylusDrawingSurface(
         onStylusHoverTopLeftZoneChangedCallback = onStylusHoverTopLeftZoneChanged
         onCursorScreenPositionChangedCallback = onCursorScreenPositionChanged
         onStrokeCommittedInPageCallback = onStrokeCommittedInPage
+        latestCellAutoFitEnabled = cellAutoFitEnabled
+    }
+
+    val cellFitHandler = remember { Handler(Looper.getMainLooper()) }
+    var activeCellFitSessionRef by remember { mutableStateOf<ActiveCellFitSession?>(null) }
+    val cellHighlightPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 2.2f
+            color = 0x991A73E8.toInt()
+        }
+    }
+    val cellHighlightFillPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+            color = 0x181A73E8
+        }
+    }
+    val cellHighlightRect = remember { android.graphics.RectF() }
+
+    fun flushActiveCellFitSession() {
+        val active = activeCellFitSessionRef ?: return
+        activeCellFitSessionRef = null
+        val session = routerConfigHolder.latestMultiPageSession
+        val layout = routerConfigHolder.latestMultiPageLayout
+        val holder: CanvasStateHolder?
+        val rasterCache: DryInkRasterCache?
+        val commitSink: JournalCommitSink
+        val maxPageBottomPt: Float
+        if (session != null && active.pageId != null) {
+            val rt = session.getReadyRuntime(active.pageId)
+            holder = rt?.canvasStateHolder
+            rasterCache = rt?.dryInkRasterCache
+            commitSink = rt?.strokeJournal ?: NoOpJournalCommitSink
+            maxPageBottomPt = layout?.slotForPageId(active.pageId)?.heightPt
+                ?: routerConfigHolder.latestPaperConfig.pageDimensions.heightPt
+        } else {
+            holder = dryStrokeStore as? CanvasStateHolder
+            rasterCache = dryInkRasterCache
+            commitSink = journalCommitSink
+            val cfg = routerConfigHolder.latestPaperConfig
+            maxPageBottomPt = if (cfg.canvasMode == CanvasMode.FIXED_PAGE) {
+                cfg.pageDimensions.heightPt
+            } else {
+                Float.MAX_VALUE
+            }
+        }
+        if (holder == null || rasterCache == null || active.strokeIds.isEmpty()) {
+            dryCanvasViewRef?.invalidate()
+            return
+        }
+        val result = holder.applyCellAutoFitAndRowGrow(
+            strokeIds = active.strokeIds,
+            cellBounds = active.cellBoundsLocal,
+            targetTableId = active.tableId,
+            targetTableRow = active.tableRow,
+            targetTableCol = active.tableCol,
+            maxPageBottomPt = maxPageBottomPt,
+            paddingPt = 3f
+        )
+        if (result != null) {
+            commitSink.onCanvasActionApplied(result.action)
+            val invalidRect = DocRect(
+                leftPt = min(active.cellBoundsLocal.leftPt, result.affectedBounds.leftPt) - 8f,
+                topPt = min(active.cellBoundsLocal.topPt, result.affectedBounds.topPt) - 8f,
+                rightPt = max(active.cellBoundsLocal.rightPt, result.affectedBounds.rightPt) + 8f,
+                bottomPt = max(active.cellBoundsLocal.bottomPt, result.affectedBounds.bottomPt) + 8f
+            )
+            rasterCache.invalidateDocRect(invalidRect)
+            dryDrawTick.longValue++
+            if (session != null && active.pageId != null) {
+                routerConfigHolder.onPageMutatedCallback(active.pageId)
+            } else {
+                routerConfigHolder.onMutatedCallback()
+            }
+        }
+        dryCanvasViewRef?.invalidate()
+    }
+
+    val cellFitDebounceRunnable = remember {
+        Runnable { flushActiveCellFitSession() }
+    }
+
+    fun detectEnclosingCellForStrokePoint(
+        pageId: String?,
+        holder: CanvasStateHolder,
+        pt: DocPoint
+    ): ActiveCellFitSession? {
+        // 1. Check Layer-2b TableObjects first (supports auto-growing row height).
+        val tables = holder.allPageObjects()
+            .filterIsInstance<PageObject.TableObject>()
+            .sortedByDescending { it.zOrder }
+        for (table in tables) {
+            val cell = table.findCellAt(pt.xPt, pt.yPt)
+            if (cell != null) {
+                return ActiveCellFitSession(
+                    pageId = pageId,
+                    cellBoundsLocal = table.cellBounds(cell.first, cell.second),
+                    tableId = table.id,
+                    tableRow = cell.first,
+                    tableCol = cell.second
+                )
+            }
+        }
+        // 2. Otherwise inspect cached PDF background bitmap for closed grid / form rectangles.
+        val pdfRenderer = routerConfigHolder.latestPdfTileRenderer ?: return null
+        val layout = routerConfigHolder.latestMultiPageLayout
+        val slot = if (pageId != null && layout != null) layout.slotForPageId(pageId) else null
+        val pdfAssetId = slot?.pdfAssetId?.takeIf { it.isNotBlank() }
+            ?: routerConfigHolder.latestSinglePagePdfAssetId?.takeIf { it.isNotBlank() }
+            ?: return null
+        val pdfPageIndex = slot?.pdfPageIndex ?: routerConfigHolder.latestSinglePagePdfPageIndex
+        val docW = slot?.widthPt ?: routerConfigHolder.latestPaperConfig.pageDimensions.widthPt
+        val docH = slot?.heightPt ?: routerConfigHolder.latestPaperConfig.pageDimensions.heightPt
+        val bmp = pdfRenderer.getCachedBaseBitmap(pdfAssetId, pdfPageIndex, docW, docH) ?: return null
+        val pdfCellRect = PdfCellGeometryDetector.detectEnclosingCellInBitmap(
+            bitmap = bmp,
+            docWidthPt = docW,
+            docHeightPt = docH,
+            startXPt = pt.xPt,
+            startYPt = pt.yPt
+        ) ?: return null
+        return ActiveCellFitSession(
+            pageId = pageId,
+            cellBoundsLocal = pdfCellRect,
+            tableId = null,
+            tableRow = null,
+            tableCol = null
+        )
+    }
+
+    fun recordCommittedInkForCellAutoFit(
+        pageId: String?,
+        holder: CanvasStateHolder?,
+        entries: List<IndexedDryStroke>
+    ) {
+        if (!routerConfigHolder.latestCellAutoFitEnabled || holder == null) {
+            cellFitHandler.removeCallbacks(cellFitDebounceRunnable)
+            activeCellFitSessionRef = null
+            return
+        }
+        val inkEntries = entries.filter { !it.isHighlighter }
+        if (inkEntries.isEmpty()) return
+
+        for (entry in inkEntries) {
+            val firstPt = CanvasStateHolder.extractStylusPoints(entry.stroke)
+                .firstOrNull()
+                ?.let { DocPoint(it.xPt, it.yPt) }
+                ?: DocPoint(entry.bounds.centerXPt, entry.bounds.centerYPt)
+
+            val current = activeCellFitSessionRef
+            val sameActiveCell = current != null &&
+                current.pageId == pageId &&
+                (current.cellBoundsLocal.contains(firstPt.xPt, firstPt.yPt) ||
+                    (firstPt.xPt in (current.cellBoundsLocal.leftPt - 4f)..(current.cellBoundsLocal.rightPt + 8f) &&
+                        firstPt.yPt in (current.cellBoundsLocal.topPt - 2f)..(current.cellBoundsLocal.bottomPt + 14f)))
+
+            if (sameActiveCell && current != null) {
+                current.strokeIds.add(entry.id)
+            } else {
+                cellFitHandler.removeCallbacks(cellFitDebounceRunnable)
+                flushActiveCellFitSession()
+                val detected = detectEnclosingCellForStrokePoint(pageId, holder, firstPt)
+                if (detected != null) {
+                    detected.strokeIds.add(entry.id)
+                    activeCellFitSessionRef = detected
+                }
+            }
+        }
+        if (activeCellFitSessionRef != null) {
+            cellFitHandler.removeCallbacks(cellFitDebounceRunnable)
+            cellFitHandler.postDelayed(cellFitDebounceRunnable, 750L)
+        }
+        dryCanvasViewRef?.invalidate()
     }
 
     var zoneDragStartWs by remember { mutableStateOf<DocPoint?>(null) }
@@ -2175,7 +2362,8 @@ fun StylusDrawingSurface(
         holder: CanvasStateHolder?,
         strokeStore: DryStrokeStore,
         rasterCache: DryInkRasterCache,
-        commitSink: JournalCommitSink
+        commitSink: JournalCommitSink,
+        targetPageId: String? = null
     ): Boolean {
         val committed = ArrayList<IndexedDryStroke>(strokes.size)
         val snapCandidates = ArrayList<Pair<IndexedDryStroke, WetStrokeMeta>>()
@@ -2261,6 +2449,7 @@ fun StylusDrawingSurface(
         }
 
         commitSink.onStrokesCommitted(finalJournalEntries)
+        recordCommittedInkForCellAutoFit(targetPageId, holder, finalJournalEntries)
         return committed.any { !it.isHighlighter }
     }
 
@@ -2295,7 +2484,8 @@ fun StylusDrawingSurface(
                             holder = runtime.canvasStateHolder,
                             strokeStore = runtime.canvasStateHolder,
                             rasterCache = runtime.dryInkRasterCache,
-                            commitSink = runtime.strokeJournal
+                            commitSink = runtime.strokeJournal,
+                            targetPageId = pageId
                         )
                         mutatedPages.add(pageId)
                         if (hasInk) inkCommittedPages.add(pageId)
@@ -2316,7 +2506,8 @@ fun StylusDrawingSurface(
                     holder = dryStrokeStore as? CanvasStateHolder,
                     strokeStore = dryStrokeStore,
                     rasterCache = dryInkRasterCache,
-                    commitSink = journalCommitSink
+                    commitSink = journalCommitSink,
+                    targetPageId = routerConfigHolder.latestInitialPageId
                 )
                 pendingWetIdsToRemove.addAll(strokes.keys)
                 dryDrawTick.longValue++
@@ -2332,6 +2523,8 @@ fun StylusDrawingSurface(
         val view = inProgressViewRef
         view?.addFinishedStrokesListener(finishedListener)
         onDispose {
+            cellFitHandler.removeCallbacks(cellFitDebounceRunnable)
+            flushActiveCellFitSession()
             view?.removeFinishedStrokesListener(finishedListener)
         }
     }
@@ -2948,6 +3141,33 @@ fun StylusDrawingSurface(
                                 )
                             }
                             deferredSingle
+                        }
+
+                        // Active cell focus highlight while multi-line ink is settling before auto-fit.
+                        activeCellFitSessionRef?.let { cellSession ->
+                            val cellSlot = if (session != null && layout != null && cellSession.pageId != null) {
+                                layout.slotForPageId(cellSession.pageId)
+                            } else {
+                                null
+                            }
+                            val ox = cellSlot?.leftPt ?: 0f
+                            val oy = cellSlot?.topPt ?: 0f
+                            val topLeftPx = transformMatrix.docToScreen(
+                                ox + cellSession.cellBoundsLocal.leftPt,
+                                oy + cellSession.cellBoundsLocal.topPt
+                            )
+                            val bottomRightPx = transformMatrix.docToScreen(
+                                ox + cellSession.cellBoundsLocal.rightPt,
+                                oy + cellSession.cellBoundsLocal.bottomPt
+                            )
+                            cellHighlightRect.set(
+                                topLeftPx.xPx,
+                                topLeftPx.yPx,
+                                bottomRightPx.xPx,
+                                bottomRightPx.yPx
+                            )
+                            canvas.drawRoundRect(cellHighlightRect, 4f, 4f, cellHighlightFillPaint)
+                            canvas.drawRoundRect(cellHighlightRect, 4f, 4f, cellHighlightPaint)
                         }
 
                         // Live unclipped under-ink object preview (tables, code blocks, images)

@@ -348,6 +348,8 @@ fun BrushSettingsPopover(
     onToggleRevealAllCloze: (Boolean) -> Unit = {},
     pieMenuTriggerMode: StylusPieMenuTriggerMode = StylusPieMenuTriggerMode.LONG_PRESS,
     onPieMenuTriggerModeChange: (StylusPieMenuTriggerMode) -> Unit = {},
+    cellAutoFitEnabled: Boolean = true,
+    onToggleCellAutoFit: (Boolean) -> Unit = {},
     onConfigChange: (BrushConfig) -> Unit,
     onSavePresetSlot: (Int, BrushConfig) -> Unit,
     onApplyPreset: (BrushConfig) -> Unit,
@@ -1270,6 +1272,35 @@ fun BrushSettingsPopover(
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                                     )
 
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Cella-igazítás (PDF & Táblázat)",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = "Beleírt számok/szöveg automatikus cellába igazítása és sor-méretezés",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = cellAutoFitEnabled,
+                                            onCheckedChange = onToggleCellAutoFit,
+                                            modifier = Modifier.testTag("cell_autofit_switch")
+                                        )
+                                    }
+
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    )
+
                                     Text(
                                         text = "Focus Pen kör-menü (Pie Menu)",
                                         style = MaterialTheme.typography.bodyMedium,
@@ -1343,6 +1374,7 @@ fun BrushSettingsPopover(
                             )
                             .size(28.dp)
                             .clip(RoundedCornerShape(8.dp))
+                            .testTag("brush_popover_resize_grip")
                             .pointerInput(expandsRightward) {
                                 detectDragGestures(
                                     onDragStart = {

@@ -4737,6 +4737,7 @@ private fun NotebookPagePane(
             onCursorScreenPositionChanged = { pos ->
                 lastCursorScreenPx = pos
             },
+            cellAutoFitEnabled = dockPrefs.cellAutoFitEnabled,
             onConvertLassoToLatexInPage = { pageId, selectedIds, onDone ->
                 val resolvedPageId = pageId ?: latestTargetPageId
                 val binding = resolveBindingForPage(resolvedPageId)
@@ -5383,6 +5384,10 @@ private fun NotebookPagePane(
                 }
             },
             onUpdatePieMenuTriggerMode = onUpdatePieMenuTriggerMode,
+            cellAutoFitEnabled = dockPrefs.cellAutoFitEnabled,
+            onToggleCellAutoFit = { enabled ->
+                coroutineScope.launch { toolDockPrefsStore.saveCellAutoFitEnabled(enabled) }
+            },
             onUpdateBrushConfig = onUpdateBrushConfig,
             onUpdateShapeDefaults = onUpdateShapeDefaults,
             onLastTableConfigChange = { lastTableConfig = it },
@@ -5533,6 +5538,8 @@ private fun NotebookPageToolAndPieOverlays(
     onClozeTapePatternChange: (ClozeTapePattern) -> Unit,
     onToggleRevealAllCloze: (Boolean, Set<String>) -> Unit,
     onUpdatePieMenuTriggerMode: (StylusPieMenuTriggerMode) -> Unit,
+    cellAutoFitEnabled: Boolean,
+    onToggleCellAutoFit: (Boolean) -> Unit,
     onUpdateBrushConfig: (BrushConfig) -> Unit,
     onUpdateShapeDefaults: (Float, Int, Boolean) -> Unit,
     onLastTableConfigChange: (TableCreationConfig) -> Unit,
@@ -5568,6 +5575,8 @@ private fun NotebookPageToolAndPieOverlays(
             onToggleRevealAllCloze = { revealAll -> onToggleRevealAllCloze(revealAll, pageClozeIds) },
             pieMenuTriggerMode = pieMenuTriggerMode,
             onPieMenuTriggerModeChange = onUpdatePieMenuTriggerMode,
+            cellAutoFitEnabled = cellAutoFitEnabled,
+            onToggleCellAutoFit = onToggleCellAutoFit,
             onConfigChange = onUpdateBrushConfig,
             onSavePresetSlot = { slot, cfg ->
                 coroutineScope.launch { presetStore.savePreset(slot, cfg) }

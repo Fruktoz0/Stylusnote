@@ -471,11 +471,86 @@ sealed interface PageObject {
         val columns: Int,
         val borderStrokeWidthPt: Float = DEFAULT_BORDER_WIDTH_PT,
         val canonicalBorderColorArgb: Int = DEFAULT_BORDER_COLOR_ARGB,
-        val hasHeaderRow: Boolean = true
+        val hasHeaderRow: Boolean = true,
+        val rowHeightsPt: List<Float> = emptyList()
     ) : PageObject {
         init {
             require(rows in MIN_ROWS..MAX_ROWS) { "rows must be $MIN_ROWS..$MAX_ROWS" }
             require(columns in MIN_COLS..MAX_COLS) { "columns must be $MIN_COLS..$MAX_COLS" }
+        }
+
+        /**
+         * Resolves per-row heights summing cleanly to [DocRect.heightPt], falling back to uniform
+         * row heights when [rowHeightsPt] is empty or from a legacy `.snote` file.
+         */
+        fun resolvedRowHeightsPt(): List<Float> {
+            val totalH = bounds.heightPt.coerceAtLeast(rows * 8f)
+            if (rowHeightsPt.size == rows && rowHeightsPt.all { it > 1f }) {
+                val sum = rowHeightsPt.sum().coerceAtLeast(1f)
+                val norm = totalH / sum
+                return rowHeightsPt.map { it * norm }
+            }
+            val eq = totalH / rows.toFloat()
+            return List(rows) { eq }
+        }
+
+        fun rowBoundaryYPts(): FloatArray {
+            val heights = resolvedRowHeightsPt()
+            val ys = FloatArray(rows + 1)
+            ys[0] = bounds.topPt
+            var acc = bounds.topPt
+            for (r in 0 until rows) {
+                acc += heights[r]
+                ys[r + 1] = if (r == rows - 1) bounds.bottomPt else acc
+            }
+            return ys
+        }
+
+        fun cellBounds(row: Int, col: Int): DocRect {
+            val r = row.coerceIn(0, rows - 1)
+            val c = col.coerceIn(0, columns - 1)
+            val colW = bounds.widthPt / columns.toFloat()
+            val ys = rowBoundaryYPts()
+            return DocRect(
+                leftPt = bounds.leftPt + c * colW,
+                topPt = ys[r],
+                rightPt = bounds.leftPt + (c + 1) * colW,
+                bottomPt = ys[r + 1]
+            )
+        }
+
+        fun findCellAt(xPt: Float, yPt: Float): Pair<Int, Int>? {
+            if (xPt < bounds.leftPt || xPt > bounds.rightPt || yPt < bounds.topPt || yPt > bounds.bottomPt) {
+                return null
+            }
+            val colW = (bounds.widthPt / columns.toFloat()).coerceAtLeast(1f)
+            val col = ((xPt - bounds.leftPt) / colW).toInt().coerceIn(0, columns - 1)
+            val ys = rowBoundaryYPts()
+            var row = rows - 1
+            for (r in 0 until rows) {
+                if (yPt <= ys[r + 1] + 0.01f) {
+                    row = r
+                    break
+                }
+            }
+            return row to col
+        }
+
+        /**
+         * Updates [row]'s height to [newRowHeightPt] and returns the updated [TableObject] together
+         * with the vertical shift `deltaY` applied to rows below [row].
+         */
+        fun withRowHeight(row: Int, newRowHeightPt: Float): Pair<TableObject, Float> {
+            val r = row.coerceIn(0, rows - 1)
+            val currentHeights = resolvedRowHeightsPt().toMutableList()
+            val clampedNewH = newRowHeightPt.coerceAtLeast(14f)
+            val deltaY = clampedNewH - currentHeights[r]
+            currentHeights[r] = clampedNewH
+            val updatedBounds = bounds.copy(bottomPt = bounds.bottomPt + deltaY)
+            return copy(
+                bounds = updatedBounds,
+                rowHeightsPt = currentHeights
+            ) to deltaY
         }
 
         override fun transform(affine: AffineTransform2D): PageObject {
@@ -483,13 +558,22 @@ sealed interface PageObject {
             val newCenter = affine.transformPoint(bounds.centerXPt, bounds.centerYPt)
             val halfW = (bounds.widthPt * 0.5f * scale).coerceAtLeast(columns * 18f)
             val halfH = (bounds.heightPt * 0.5f * scale).coerceAtLeast(rows * 14f)
+            val scaledHeights = if (rowHeightsPt.size == rows) {
+                val totalNewH = halfH * 2f
+                val rawScaled = rowHeightsPt.map { (it * scale).coerceAtLeast(14f) }
+                val rawSum = rawScaled.sum().coerceAtLeast(1f)
+                rawScaled.map { it * (totalNewH / rawSum) }
+            } else {
+                emptyList()
+            }
             return copy(
                 bounds = DocRect(
                     leftPt = newCenter.xPt - halfW,
                     topPt = newCenter.yPt - halfH,
                     rightPt = newCenter.xPt + halfW,
                     bottomPt = newCenter.yPt + halfH
-                )
+                ),
+                rowHeightsPt = scaledHeights
             )
         }
 

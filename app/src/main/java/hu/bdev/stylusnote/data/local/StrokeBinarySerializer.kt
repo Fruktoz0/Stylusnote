@@ -379,6 +379,13 @@ object StrokeBinarySerializer {
                 out.writeFloat(obj.borderStrokeWidthPt)
                 out.writeInt(obj.canonicalBorderColorArgb)
                 out.writeBoolean(obj.hasHeaderRow)
+                val rowHeights = obj.rowHeightsPt
+                if (rowHeights.size == obj.rows) {
+                    out.writeInt(rowHeights.size)
+                    for (h in rowHeights) {
+                        out.writeFloat(h)
+                    }
+                }
             }
         }
 
@@ -558,6 +565,16 @@ object StrokeBinarySerializer {
                 val strokeWidthPt = input.readFloat().coerceIn(0.4f, 6f)
                 val borderColor = input.readInt()
                 val hasHeader = input.readBoolean()
+                val rowHeightsPt = if (input.available() >= 4) {
+                    val count = input.readInt()
+                    if (count == rows && input.available() >= count * 4) {
+                        List(count) { input.readFloat().coerceAtLeast(8f) }
+                    } else {
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
                 PageObject.TableObject(
                     id = id,
                     zOrder = zOrder,
@@ -566,7 +583,8 @@ object StrokeBinarySerializer {
                     columns = cols,
                     borderStrokeWidthPt = strokeWidthPt,
                     canonicalBorderColorArgb = borderColor,
-                    hasHeaderRow = hasHeader
+                    hasHeaderRow = hasHeader,
+                    rowHeightsPt = rowHeightsPt
                 )
             }
             else -> throw IOException("Unknown PageObject tag: $tag")

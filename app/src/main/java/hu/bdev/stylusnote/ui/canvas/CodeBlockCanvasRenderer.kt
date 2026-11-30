@@ -379,7 +379,8 @@ object TableCanvasRenderer {
             borderStrokeWidthPt = obj.borderStrokeWidthPt,
             canonicalBorderColorArgb = obj.canonicalBorderColorArgb,
             hasHeaderRow = obj.hasHeaderRow,
-            isOledMode = isOledMode
+            isOledMode = isOledMode,
+            rowHeightsPt = obj.rowHeightsPt
         )
     }
 
@@ -391,7 +392,8 @@ object TableCanvasRenderer {
         borderStrokeWidthPt: Float,
         canonicalBorderColorArgb: Int,
         hasHeaderRow: Boolean,
-        isOledMode: Boolean
+        isOledMode: Boolean,
+        rowHeightsPt: List<Float> = emptyList()
     ) {
         val safeRows = rows.coerceIn(PageObject.TableObject.MIN_ROWS, PageObject.TableObject.MAX_ROWS)
         val safeCols = columns.coerceIn(PageObject.TableObject.MIN_COLS, PageObject.TableObject.MAX_COLS)
@@ -404,7 +406,22 @@ object TableCanvasRenderer {
             canonicalBorderColorArgb
         }
         val strokePt = borderStrokeWidthPt.coerceIn(0.4f, 6f)
-        val rowHeight = rect.height() / safeRows.toFloat()
+        val rowBoundariesY = FloatArray(safeRows + 1)
+        rowBoundariesY[0] = rect.top
+        if (rowHeightsPt.size == safeRows && rowHeightsPt.all { it > 1f }) {
+            val rawSum = rowHeightsPt.sum().coerceAtLeast(1f)
+            val norm = rect.height() / rawSum
+            var acc = rect.top
+            for (r in 0 until safeRows) {
+                acc += rowHeightsPt[r] * norm
+                rowBoundariesY[r + 1] = if (r == safeRows - 1) rect.bottom else acc
+            }
+        } else {
+            val rowHeight = rect.height() / safeRows.toFloat()
+            for (r in 1..safeRows) {
+                rowBoundariesY[r] = if (r == safeRows) rect.bottom else rect.top + r * rowHeight
+            }
+        }
         val colWidth = rect.width() / safeCols.toFloat()
 
         // Optional header-row tint rendered cleanly beneath ink
@@ -414,7 +431,7 @@ object TableCanvasRenderer {
                 color = displayColor
                 alpha = if (isOledMode) 36 else 22
             }
-            canvas.drawRect(rect.left, rect.top, rect.right, rect.top + rowHeight, headerTint)
+            canvas.drawRect(rect.left, rect.top, rect.right, rowBoundariesY[1], headerTint)
         }
 
         val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -431,7 +448,7 @@ object TableCanvasRenderer {
 
         // Horizontal interior dividers
         for (r in 1 until safeRows) {
-            val y = rect.top + r * rowHeight
+            val y = rowBoundariesY[r]
             val paint = if (hasHeaderRow && safeRows >= 2 && r == 1) headerDividerPaint else innerPaint
             canvas.drawLine(rect.left, y, rect.right, y, paint)
         }

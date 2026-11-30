@@ -274,4 +274,18 @@ flowchart LR
     PEN -- "Rövid nyomás" --> TOG["Gyors Toll ↔ Radír váltás"]
 ```
 
+---
+
+## 18. Beimportált PDF Cella-Felismerés & Nyúló Táblázat-Cellák (XVII. Ütem)
+
+```mermaid
+flowchart LR
+    WRITE["Kézírás tollvonás vége (cellAutoFitEnabled = true)"] --> CHECK{"Van TableObject cella vagy zárt PDF rács?"}
+    CHECK -- "Lehelyezett TableObject" --> GROW["Sor automatikus nyújtása (≤ 3× alapmagasság) + alsó sorok tintájának eltolása"]
+    GROW --> FIT1["Túlcsordulásnál arányos cellába igazítás (1 atomi Undo/Redo)"]
+    CHECK -- "PDF háttér (PdfCellGeometryDetector)" --> BORDER["Sötét cellafalak ellenőrzése (≥ 45% lefedettség) → aktív cellakeret"]
+    BORDER --> DEBOUNCE["750 ms szünet / másik cellába lépés"]
+    DEBOUNCE --> FIT2["CellAutoFitEngine arányos skálázás + középre igazítás a cellán belül"]
+```
+
 

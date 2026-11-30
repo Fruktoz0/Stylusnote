@@ -460,3 +460,22 @@ flowchart TD
   - `.\gradlew testDebugUnitTest --no-daemon`: **156/156** JVM unit teszt sikeres **30** tesztosztályban (`0` hiba, `0` errors, `0` kihagyás — benne a `formatBrushSizePtPreservesQuarterPointAndDropsTrailingZeroes` teszttel).
   - `.\gradlew :app:connectedDebugAndroidTest --no-daemon`: **47/47** műszerezett teszt sikeres (`25097RP43G - 17`, `0` hiba, `0` errors, `0` kihagyás).
   - `.\gradlew :app:installDebug --no-daemon` + hidegindítás (`25097RP43G - 17`): `LaunchState: COLD`, `Status: ok`, `TotalTime: 746 ms`, `WaitTime: 750 ms`, üres crash `logcat`.
+
+---
+
+### [2026-11-29] — XVII. Ütem (`Lépés 118–123`): Offline PDF Cella-Igazítás & Automatikusan Nyúló `TableObject` Sorok
+
+- **Offline PDF Cella-Felismerő & Cella-Igazító Motor (`Lépés 118` — `CellAutoFitEngine.kt`, `PdfTileRenderer.kt`):**
+  - `PdfCellGeometryDetector.detectEnclosingCellInBitmap` (`detectEnclosingCellPx`): gyorsítótárazott `PdfTileRenderer.getCachedBaseBitmap` oldalképen a toll első pontja körül sugárirányban keresi a sötét rács-/űrlaphatárokat, `>= 0.45f` 4-oldalas vonallefedettség-ellenőrzéssel kiszűrve a szöveg-/kézírás-zajt.
+  - `CellAutoFitEngine.computeAutoFitAffine`: kilógó vagy többsoros írásnál (pl. egymás alá írt több számnál) arányosan skáláz és középre igazít a belső margóval védett cellatérbe, torzítás nélkül; már beférő írást nem módosít.
+- **Változó Sormagasságú `TableObject`, Bináris Kompatibilitás & Atomi Sornyújtás (`Lépés 119–120` — `PageObject.kt`, `StrokeBinarySerializer.kt`, `CodeBlockCanvasRenderer.kt`, `CanvasStateHolder.kt`):**
+  - A `TableObject` bővült a `rowHeightsPt: List<Float>` mezővel (`resolvedRowHeightsPt`, `rowBoundaryYPts`, `cellBounds`, `findCellAt`, `withRowHeight`, skálázó `transform`).
+  - A `StrokeBinarySerializer` (`OBJECT_TAG_TABLE = 10`) végére opcionálisan kerülnek ki a sormagasságok (`input.available() >= 4`), így minden korábbi `.snote` fájl hibátlanul betölthető marad; a `TableCanvasRenderer` változó `rowBoundariesY` mentén rajzolja a fejlécet és a vízszintes rácsokat.
+  - A `CanvasStateHolder.applyCellAutoFitAndRowGrow` `TableObject` cellába íráskor először megnöveli az érintett sort (akár az eredeti sormagasság `3×`-osáig, a lap alja `- 16 pt` határig) az alsó sorokban lévő vonások lefelé csúsztatásával, és csak vízszintes vagy maximális sormagasságú túlcsorduláskor alkalmaz arányos zsugorítást — mindezt egyetlen atomi `CanvasAction.CompositeAction` (`UpdatedObject` + `TransformedStrokes`) Undo/Redo lépésben.
+- **Élő `750 ms` Cella-Munkamenet & Paletta Kapcsoló (`Lépés 121` — `StylusDrawingSurface.kt`, `BrushSettingsPopover.kt`, `ToolDockPreferencesStore.kt`, `BookshelfScreen.kt`):**
+  - A `BrushSettingsPopover` kapott egy `"Cella-igazítás (PDF & Táblázat)"` kapcsolót (`cell_autofit_switch`, `ToolDockPrefs.cellAutoFitEnabled = true` alapértékkel) és a kinyitó sarokfogantyú (`brush_popover_resize_grip`) címkézve lett.
+  - A `StylusDrawingSurface` az `ActiveCellFitSession` segítségével kiemeli az aktív cellát rajzolás közben (`DryCanvasView`), és `750 ms` írásszünet után (vagy azonnal másik cellába lépve / nézet-elvetéskor) végrehajtja a cellába igazítást / sornyújtást.
+- **XVII. Ütem Verifikáció (`Lépés 122–123` — `25097RP43G - 17` Xiaomi Pad 8, Android 17):**
+  - `.\gradlew testDebugUnitTest --no-daemon`: **159/159** JVM unit teszt sikeres **31** tesztosztályban (`0` hiba, `0` errors, `0` kihagyás — benne a `CellAutoFitEngineTest` 3 tesztjével).
+  - `.\gradlew :app:connectedDebugAndroidTest --no-daemon`: **50/50** műszerezett teszt sikeres (`25097RP43G - 17`, `0` hiba, `0` errors, `0` kihagyás — benne a `XviiPhaseValidationInstrumentedTest` 3 tesztjével és a `CloudSyncUiAndDatabaseInstrumentedTest` import-javításával).
+  - `.\gradlew :app:installDebug --no-daemon` + hidegindítás (`25097RP43G - 17`): `LaunchState: COLD`, `Status: ok`, `TotalTime: 753 ms`, `WaitTime: 757 ms`, üres crash `logcat`.

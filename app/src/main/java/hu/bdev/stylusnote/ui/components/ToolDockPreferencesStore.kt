@@ -44,7 +44,8 @@ data class ToolDockPrefs(
     val perToolConfigsRaw: String = "",
     val highlighterAutoSize: Boolean = true,
     val topToolbarAutoHide: Boolean = false,
-    val pieMenuTriggerMode: StylusPieMenuTriggerMode = StylusPieMenuTriggerMode.LONG_PRESS
+    val pieMenuTriggerMode: StylusPieMenuTriggerMode = StylusPieMenuTriggerMode.LONG_PRESS,
+    val cellAutoFitEnabled: Boolean = true
 )
 
 class ToolDockPreferencesStore(private val context: Context) {
@@ -61,7 +62,8 @@ class ToolDockPreferencesStore(private val context: Context) {
             topToolbarAutoHide = prefs[KEY_TOP_TOOLBAR_AUTO_HIDE] ?: false,
             pieMenuTriggerMode = prefs[KEY_PIE_MENU_TRIGGER_MODE]
                 ?.let { raw -> StylusPieMenuTriggerMode.entries.firstOrNull { it.name == raw } }
-                ?: StylusPieMenuTriggerMode.LONG_PRESS
+                ?: StylusPieMenuTriggerMode.LONG_PRESS,
+            cellAutoFitEnabled = prefs[KEY_CELL_AUTO_FIT_ENABLED] ?: true
         )
     }
 
@@ -78,6 +80,13 @@ class ToolDockPreferencesStore(private val context: Context) {
             prefs[KEY_HIGHLIGHTER_AUTO_SIZE] = next.highlighterAutoSize
             prefs[KEY_TOP_TOOLBAR_AUTO_HIDE] = next.topToolbarAutoHide
             prefs[KEY_PIE_MENU_TRIGGER_MODE] = next.pieMenuTriggerMode.name
+            prefs[KEY_CELL_AUTO_FIT_ENABLED] = next.cellAutoFitEnabled
+        }
+    }
+
+    suspend fun saveCellAutoFitEnabled(enabled: Boolean) {
+        context.toolDockDataStore.edit { prefs ->
+            prefs[KEY_CELL_AUTO_FIT_ENABLED] = enabled
         }
     }
 
@@ -122,6 +131,7 @@ class ToolDockPreferencesStore(private val context: Context) {
         private val KEY_HIGHLIGHTER_AUTO_SIZE = booleanPreferencesKey("highlighter_auto_size_v1")
         private val KEY_TOP_TOOLBAR_AUTO_HIDE = booleanPreferencesKey("top_toolbar_auto_hide_v1")
         private val KEY_PIE_MENU_TRIGGER_MODE = stringPreferencesKey("pie_menu_trigger_mode_v1")
+        private val KEY_CELL_AUTO_FIT_ENABLED = booleanPreferencesKey("cell_auto_fit_enabled_v1")
 
         fun defaultToolConfig(toolType: BrushToolType): BrushConfig = when (toolType) {
             BrushToolType.FOUNTAIN_PEN -> BrushConfig(
