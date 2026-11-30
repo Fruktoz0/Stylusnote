@@ -98,6 +98,7 @@ import hu.bdev.stylusnote.core.math.ColorLuminanceInverter
 import hu.bdev.stylusnote.core.math.ContinuousPageLayout
 import hu.bdev.stylusnote.core.math.DocPoint
 import hu.bdev.stylusnote.core.math.DocRect
+import hu.bdev.stylusnote.core.math.MagneticRulerState
 import hu.bdev.stylusnote.core.math.OledStrokeRenderCache
 import hu.bdev.stylusnote.core.math.OneEuroFilter
 import hu.bdev.stylusnote.core.math.PageLayoutSlot
@@ -424,6 +425,8 @@ fun StylusDrawingSurface(
     lassoClipboard: SelectionTransferSnapshot? = null,
     onLassoClipboardChanged: (SelectionTransferSnapshot?) -> Unit = {},
     cellAutoFitEnabled: Boolean = true,
+    onHoverPeekCursorChanged: (HoverCursorState) -> Unit = {},
+    rulerStateProvider: (() -> MagneticRulerState)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStylusSurfacePalette.current
@@ -624,6 +627,18 @@ fun StylusDrawingSurface(
                             isOledMode = isOledMode
                         )
                     }
+                    is PageObject.InkCalloutObject -> {
+                        val effective = if (lassoAffine != null && raw.id in lassoObjectIds) {
+                            raw.transform(lassoAffine) as? PageObject.InkCalloutObject ?: raw
+                        } else {
+                            raw
+                        }
+                        InkCalloutCanvasRenderer.drawBadge(
+                            canvas = this,
+                            obj = effective,
+                            isOledMode = isOledMode
+                        )
+                    }
                     else -> Unit
                 }
             }
@@ -748,6 +763,10 @@ fun StylusDrawingSurface(
             var onStrokeCommittedInPageCallback: (String?) -> Unit =
                 onStrokeCommittedInPage
             var latestCellAutoFitEnabled: Boolean = cellAutoFitEnabled
+            var onHoverPeekCursorChangedCallback: (HoverCursorState) -> Unit =
+                onHoverPeekCursorChanged
+            var rulerStateProviderCallback: (() -> MagneticRulerState)? =
+                rulerStateProvider
         }
     }.apply {
         config = brushConfig
@@ -795,6 +814,8 @@ fun StylusDrawingSurface(
         onCursorScreenPositionChangedCallback = onCursorScreenPositionChanged
         onStrokeCommittedInPageCallback = onStrokeCommittedInPage
         latestCellAutoFitEnabled = cellAutoFitEnabled
+        onHoverPeekCursorChangedCallback = onHoverPeekCursorChanged
+        rulerStateProviderCallback = rulerStateProvider
     }
 
     val cellFitHandler = remember { Handler(Looper.getMainLooper()) }
@@ -1522,8 +1543,8 @@ fun StylusDrawingSurface(
             if (stateHolder != null && poly.size >= 3) {
                 val strokeHits = stateHolder.selectStrokesByLasso(poly)
                 val objectHits = stateHolder.selectPageObjectsByLasso(poly)
-                if (strokeHits.isEmpty() && objectHits.size == 1 && objectHits.first() !is PageObject.TableObject) {
-                    // Single selected editable object activates full corner resize/rotate + restore controls.
+                if (strokeHits.isEmpty() && objectHits.size == 1) {
+                    // Single selected editable object (including TableObject) activates formatting/resize controls.
                     val matchedPageId = lassoRuntime.targetPageId
                     lassoRuntime.selectedIds = emptySet()
                     lassoRuntime.selectedObjectIds = emptySet()
@@ -1699,7 +1720,8 @@ fun StylusDrawingSurface(
                         wetStrokeMetaMap[strokeId] = WetStrokeMeta(
                             isHighlighter = activeToolType.isHighlighter,
                             canonicalColorArgb = routerConfigHolder.canonicalBrushColorArgb,
-                            holdToSnapEnabled = routerConfigHolder.config.holdToSnapEnabled,
+                            holdToSnapEnabled = routerConfigHolder.config.holdToSnapEnabled &&
+                            (routerConfigHolder.rulerStateProviderCallback?.invoke()?.isVisible != true),
                             targetPageId = targetPageId
                         )
                     }
@@ -1861,7 +1883,8 @@ fun StylusDrawingSurface(
                         wetStrokeMetaMap[strokeId] = WetStrokeMeta(
                             isHighlighter = activeToolType.isHighlighter,
                             canonicalColorArgb = routerConfigHolder.canonicalBrushColorArgb,
-                            holdToSnapEnabled = routerConfigHolder.config.holdToSnapEnabled,
+                            holdToSnapEnabled = routerConfigHolder.config.holdToSnapEnabled &&
+                            (routerConfigHolder.rulerStateProviderCallback?.invoke()?.isVisible != true),
                             targetPageId = targetPageId
                         )
                     }
@@ -2731,6 +2754,7 @@ fun StylusDrawingSurface(
                                 postDelayed(settleRunnable, DryInkRasterCache.SETTLE_DEBOUNCE_MS)
                             },
                             onHoverStateChanged = { state ->
+                            routerConfigHolder.onHoverPeekCursorChangedCallback(state)
                             if (state.isVisible) {
                                 routerConfigHolder.onCursorScreenPositionChangedCallback(
                                     Offset(state.screenXPx, state.screenYPx)
@@ -2764,16 +2788,25 @@ fun StylusDrawingSurface(
                             val wsPt = transformMatrix.screenToDoc(xPx, yPx)
                             val session = routerConfigHolder.latestMultiPageSession
                             val layout = routerConfigHolder.latestMultiPageLayout
-                            if (session != null && layout != null) {
+                            val resolved = if (session != null && layout != null) {
                                 val slot = layout.findSlotAtWorkspacePoint(wsPt.xPt, wsPt.yPt)
-                                if (slot != null) {
-                                    val localPt = slot.workspaceToLocalPoint(wsPt.xPt, wsPt.yPt)
-                                    routerConfigHolder.onToggleRevealClozeTapeAtPointCallback
-                                        ?.invoke(slot.pageId, localPt)
-                                }
+                                slot?.let { it.pageId to it.workspaceToLocalPoint(wsPt.xPt, wsPt.yPt) }
                             } else {
-                                routerConfigHolder.onToggleRevealClozeTapeAtPointCallback
-                                    ?.invoke(routerConfigHolder.latestInitialPageId, wsPt)
+                                routerConfigHolder.latestInitialPageId to wsPt
+                            }
+                            if (resolved != null) {
+                                val (tapPageId, localPt) = resolved
+                                if (routerConfigHolder.latestIsCodeBlockPlaceMode) {
+                                    val w = 240f
+                                    val h = 136f
+                                    val left = (localPt.xPt - w * 0.5f).coerceAtLeast(16f)
+                                    val top = (localPt.yPt - h * 0.5f).coerceAtLeast(16f)
+                                    val bounds = DocRect(left, top, left + w, top + h)
+                                    routerConfigHolder.onCodeBlockZonePlacedInPageCallback?.invoke(tapPageId, bounds)
+                                } else {
+                                    routerConfigHolder.onToggleRevealClozeTapeAtPointCallback
+                                        ?.invoke(tapPageId, localPt)
+                                }
                             }
                         },
                         onVerticalFling = { velocityYPxPerSec ->
@@ -2795,6 +2828,12 @@ fun StylusDrawingSurface(
                         createdRouter.setStabilizationPercent(brushConfig.clampedStabilizationPercent)
                         createdRouter.pressureCurve = brushConfig.pressureCurve
                         createdRouter.allowFingerDrawing = allowFingerDrawing
+                        createdRouter.rulerSnapScreenPoint = { xPx, yPx ->
+                            val ruler = routerConfigHolder.rulerStateProviderCallback?.invoke()
+                            ruler?.snapPointToRulerEdge(xPx, yPx)?.let { snap ->
+                                snap.snappedScreenXPx to snap.snappedScreenYPx
+                            }
+                        }
                         inputRouter = createdRouter
                     }
 

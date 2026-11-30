@@ -29,14 +29,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
@@ -115,6 +118,11 @@ fun FloatingToolDock(
     onInsertImage: () -> Unit = {},
     isCodeBlockPlaceMode: Boolean = false,
     onToggleCodeBlockPlaceMode: () -> Unit = {},
+    isRulerVisible: Boolean = false,
+    onToggleRuler: () -> Unit = {},
+    onInsertCallout: () -> Unit = {},
+    isScratchpadTabVisible: Boolean = true,
+    onToggleScratchpadTabVisible: () -> Unit = {},
     onDockBoundsChanged: (Rect) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -293,6 +301,11 @@ fun FloatingToolDock(
                         onOpenTablePicker = onOpenTablePicker,
                         onInsertImage = onInsertImage,
                         onToggleCodeBlockPlaceMode = onToggleCodeBlockPlaceMode,
+                        isRulerVisible = isRulerVisible,
+                        onToggleRuler = onToggleRuler,
+                        onInsertCallout = onInsertCallout,
+                        isScratchpadTabVisible = isScratchpadTabVisible,
+                        onToggleScratchpadTabVisible = onToggleScratchpadTabVisible,
                         onOpenPaperSettings = onOpenPaperSettings,
                         onToggleTheme = onToggleTheme,
                         onToggleDebugOverlay = onToggleDebugOverlay,
@@ -373,6 +386,11 @@ fun FloatingToolDock(
                             onOpenTablePicker = onOpenTablePicker,
                             onInsertImage = onInsertImage,
                             onToggleCodeBlockPlaceMode = onToggleCodeBlockPlaceMode,
+                            isRulerVisible = isRulerVisible,
+                            onToggleRuler = onToggleRuler,
+                            onInsertCallout = onInsertCallout,
+                            isScratchpadTabVisible = isScratchpadTabVisible,
+                            onToggleScratchpadTabVisible = onToggleScratchpadTabVisible,
                             onOpenPaperSettings = onOpenPaperSettings,
                             onToggleTheme = onToggleTheme,
                             onToggleDebugOverlay = onToggleDebugOverlay,
@@ -666,6 +684,11 @@ private fun ActionButtonsGroup(
     onOpenTablePicker: () -> Unit,
     onInsertImage: () -> Unit,
     onToggleCodeBlockPlaceMode: () -> Unit,
+    isRulerVisible: Boolean = false,
+    onToggleRuler: () -> Unit = {},
+    onInsertCallout: () -> Unit = {},
+    isScratchpadTabVisible: Boolean = true,
+    onToggleScratchpadTabVisible: () -> Unit = {},
     onOpenPaperSettings: () -> Unit,
     onToggleTheme: () -> Unit,
     onToggleDebugOverlay: () -> Unit,
@@ -726,6 +749,45 @@ private fun ActionButtonsGroup(
         onClick = onToggleCodeBlockPlaceMode,
         onLongClick = onToggleCodeBlockPlaceMode
     )
+    IconButton(
+        onClick = onToggleRuler,
+        modifier = Modifier
+            .size(36.dp)
+            .testTag("dock_ruler_button")
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Straighten,
+            contentDescription = "Mágneses vonalzó",
+            tint = if (isRulerVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+    IconButton(
+        onClick = onInsertCallout,
+        modifier = Modifier
+            .size(36.dp)
+            .testTag("dock_callout_button")
+    ) {
+        Icon(
+            imageVector = Icons.Filled.AddComment,
+            contentDescription = "Margó-megjegyzés beszúrása",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(19.dp)
+        )
+    }
+    IconButton(
+        onClick = onToggleScratchpadTabVisible,
+        modifier = Modifier
+            .size(36.dp)
+            .testTag("dock_scratchpad_button")
+    ) {
+        Icon(
+            imageVector = Icons.Filled.EditNote,
+            contentDescription = "Piszkozat fül ki/be",
+            tint = if (isScratchpadTabVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+    }
     IconButton(
         onClick = onFitPage,
         modifier = Modifier.size(36.dp)

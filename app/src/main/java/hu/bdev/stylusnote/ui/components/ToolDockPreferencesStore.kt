@@ -45,7 +45,10 @@ data class ToolDockPrefs(
     val highlighterAutoSize: Boolean = true,
     val topToolbarAutoHide: Boolean = false,
     val pieMenuTriggerMode: StylusPieMenuTriggerMode = StylusPieMenuTriggerMode.LONG_PRESS,
-    val cellAutoFitEnabled: Boolean = true
+    val cellAutoFitEnabled: Boolean = true,
+    val hoverPeekEnabled: Boolean = true,
+    val rightTabYFraction: Float = 0.5f,
+    val scratchpadTabVisible: Boolean = true
 )
 
 class ToolDockPreferencesStore(private val context: Context) {
@@ -63,7 +66,10 @@ class ToolDockPreferencesStore(private val context: Context) {
             pieMenuTriggerMode = prefs[KEY_PIE_MENU_TRIGGER_MODE]
                 ?.let { raw -> StylusPieMenuTriggerMode.entries.firstOrNull { it.name == raw } }
                 ?: StylusPieMenuTriggerMode.LONG_PRESS,
-            cellAutoFitEnabled = prefs[KEY_CELL_AUTO_FIT_ENABLED] ?: true
+            cellAutoFitEnabled = prefs[KEY_CELL_AUTO_FIT_ENABLED] ?: true,
+            hoverPeekEnabled = prefs[KEY_HOVER_PEEK_ENABLED] ?: true,
+            rightTabYFraction = (prefs[KEY_RIGHT_TAB_Y_FRACTION] ?: 0.5f).coerceIn(0.08f, 0.92f),
+            scratchpadTabVisible = prefs[KEY_SCRATCHPAD_TAB_VISIBLE] ?: true
         )
     }
 
@@ -81,6 +87,27 @@ class ToolDockPreferencesStore(private val context: Context) {
             prefs[KEY_TOP_TOOLBAR_AUTO_HIDE] = next.topToolbarAutoHide
             prefs[KEY_PIE_MENU_TRIGGER_MODE] = next.pieMenuTriggerMode.name
             prefs[KEY_CELL_AUTO_FIT_ENABLED] = next.cellAutoFitEnabled
+            prefs[KEY_HOVER_PEEK_ENABLED] = next.hoverPeekEnabled
+            prefs[KEY_RIGHT_TAB_Y_FRACTION] = next.rightTabYFraction.coerceIn(0.08f, 0.92f)
+            prefs[KEY_SCRATCHPAD_TAB_VISIBLE] = next.scratchpadTabVisible
+        }
+    }
+
+    suspend fun saveRightTabYFraction(fraction: Float) {
+        context.toolDockDataStore.edit { prefs ->
+            prefs[KEY_RIGHT_TAB_Y_FRACTION] = fraction.coerceIn(0.08f, 0.92f)
+        }
+    }
+
+    suspend fun saveScratchpadTabVisible(visible: Boolean) {
+        context.toolDockDataStore.edit { prefs ->
+            prefs[KEY_SCRATCHPAD_TAB_VISIBLE] = visible
+        }
+    }
+
+    suspend fun saveHoverPeekEnabled(enabled: Boolean) {
+        context.toolDockDataStore.edit { prefs ->
+            prefs[KEY_HOVER_PEEK_ENABLED] = enabled
         }
     }
 
@@ -132,6 +159,9 @@ class ToolDockPreferencesStore(private val context: Context) {
         private val KEY_TOP_TOOLBAR_AUTO_HIDE = booleanPreferencesKey("top_toolbar_auto_hide_v1")
         private val KEY_PIE_MENU_TRIGGER_MODE = stringPreferencesKey("pie_menu_trigger_mode_v1")
         private val KEY_CELL_AUTO_FIT_ENABLED = booleanPreferencesKey("cell_auto_fit_enabled_v1")
+        private val KEY_HOVER_PEEK_ENABLED = booleanPreferencesKey("hover_peek_enabled_v1")
+        private val KEY_RIGHT_TAB_Y_FRACTION = floatPreferencesKey("right_tab_y_fraction_v1")
+        private val KEY_SCRATCHPAD_TAB_VISIBLE = booleanPreferencesKey("scratchpad_tab_visible_v1")
 
         fun defaultToolConfig(toolType: BrushToolType): BrushConfig = when (toolType) {
             BrushToolType.FOUNTAIN_PEN -> BrushConfig(

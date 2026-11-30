@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -212,6 +213,7 @@ fun LeftPageDrawerOverlay(
     thumbnailRenderer: PageThumbnailRenderer? = null,
     pageThumbnailVersionProvider: (pageId: String) -> Long = { 0L },
     livePageSnapshotProvider: ((pageId: String) -> PageThumbnailSourceSnapshot?)? = null,
+    onGenerateToc: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val surfacePalette = LocalStylusSurfacePalette.current
@@ -548,6 +550,21 @@ fun LeftPageDrawerOverlay(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (onGenerateToc != null) {
+                    FilledTonalButton(
+                        onClick = {
+                            onGenerateToc()
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("generate_toc_button")
+                    ) {
+                        Text("Tartalomjegyzék generálása", maxLines = 1)
                     }
                 }
 

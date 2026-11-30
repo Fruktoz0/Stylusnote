@@ -328,6 +328,62 @@ object CanvasPageVectorRenderer {
                     isRevealed = false
                 )
             }
+
+            is PageObject.InkCalloutObject -> {
+                hu.bdev.stylusnote.ui.canvas.InkCalloutCanvasRenderer.drawBadge(
+                    canvas = canvas,
+                    obj = obj,
+                    isOledMode = isOledMode
+                )
+            }
+
+            is PageObject.TocCardObject -> {
+                drawTocCardBox(canvas, obj, isOledMode)
+            }
+        }
+    }
+
+    private fun drawTocCardBox(
+        canvas: Canvas,
+        obj: PageObject.TocCardObject,
+        isOledMode: Boolean
+    ) {
+        val rect = RectF(obj.bounds.leftPt, obj.bounds.topPt, obj.bounds.rightPt, obj.bounds.bottomPt)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = if (isOledMode) 0xFF141821.toInt() else 0xFFF8FAFC.toInt()
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.1f
+            color = if (isOledMode) 0xFF334155.toInt() else 0xFFCBD5E1.toInt()
+        }
+        canvas.drawRoundRect(rect, 10f, 10f, bgPaint)
+        canvas.drawRoundRect(rect, 10f, 10f, borderPaint)
+
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isOledMode) 0xFFF1F5F9.toInt() else 0xFF0F172A.toInt()
+            textSize = 15f
+            isFakeBoldText = true
+        }
+        canvas.drawText(obj.title, rect.left + 16f, rect.top + 26f, titlePaint)
+
+        val rowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isOledMode) 0xFFE2E8F0.toInt() else 0xFF1E293B.toInt()
+            textSize = 11.5f
+        }
+        val pageNumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isOledMode) 0xFF94A3B8.toInt() else 0xFF64748B.toInt()
+            textSize = 11f
+            textAlign = Paint.Align.RIGHT
+        }
+        var y = rect.top + 50f
+        for (entry in obj.entries) {
+            if (y > rect.bottom - 12f) break
+            val prefix = if (entry.isBookmark) "★ " else "• "
+            canvas.drawText("$prefix${entry.label}", rect.left + 18f, y, rowPaint)
+            canvas.drawText("${entry.displayPageNumber}. o.", rect.right - 18f, y, pageNumPaint)
+            y += 20f
         }
     }
 

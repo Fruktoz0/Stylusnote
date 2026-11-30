@@ -227,6 +227,38 @@ object SearchTextIndexer {
                         )
                     }
                 }
+                is PageObject.InkCalloutObject -> {
+                    val t = obj.title.trim()
+                    if (t.isNotEmpty()) {
+                        out.add(
+                            IndexedSearchFragment(
+                                text = t,
+                                docRect = obj.bounds,
+                                source = SearchMatchSource.FORMATTED_TEXT
+                            )
+                        )
+                    }
+                }
+                is PageObject.TocCardObject -> {
+                    val combined = buildString {
+                        if (obj.title.isNotBlank()) append(obj.title.trim())
+                        for (e in obj.entries) {
+                            if (e.label.isNotBlank()) {
+                                if (isNotEmpty()) append('\n')
+                                append(e.label.trim())
+                            }
+                        }
+                    }
+                    if (combined.isNotEmpty()) {
+                        out.add(
+                            IndexedSearchFragment(
+                                text = combined,
+                                docRect = obj.bounds,
+                                source = SearchMatchSource.FORMATTED_TEXT
+                            )
+                        )
+                    }
+                }
                 is PageObject.PdfPageRefObject,
                 is PageObject.GeometricShapeObject,
                 is PageObject.ImageObject,
@@ -798,6 +830,14 @@ class InNotebookSearchCoordinator(
                     h = h * 31L + o.label.hashCode().toLong()
                     h = h * 31L + o.canonicalColorArgb.toLong()
                     h = h * 31L + o.patternStyle.name.hashCode().toLong()
+                }
+                is PageObject.InkCalloutObject -> {
+                    h = h * 31L + o.title.hashCode().toLong()
+                    h = h * 31L + o.strokes.size.toLong()
+                }
+                is PageObject.TocCardObject -> {
+                    h = h * 31L + o.title.hashCode().toLong()
+                    h = h * 31L + o.entries.size.toLong()
                 }
                 else -> Unit
             }

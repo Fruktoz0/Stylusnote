@@ -48,6 +48,7 @@ fun applyPressureCurve(rawPressure: Float, gamma: Float): Float {
  */
 data class HoverCursorState(
     val isVisible: Boolean = false,
+    val isHovering: Boolean = false,
     val screenXPx: Float = 0f,
     val screenYPx: Float = 0f,
     val docXPt: Float = 0f,
@@ -329,11 +330,13 @@ class StylusInputRouter<TEvent>(
 
     var allowFingerDrawing: Boolean = false
     var pressureCurve: PressureCurve = PressureCurve.LINEAR
+    var rulerSnapScreenPoint: ((xPx: Float, yPx: Float) -> Pair<Float, Float>?)? = null
 
     internal var activeStrokePointerId: Int? = null
     private var activeStrokeStartTimeMs: Long = 0L
     private var activeStrokeIsStylus: Boolean = false
     private var activeStrokeToolType: InputToolType = InputToolType.STYLUS
+    private var activeStrokeSnappedToRuler: Boolean = false
 
     private var singleFingerPanActive: Boolean = false
     private var singleFingerMoved: Boolean = false
@@ -601,7 +604,7 @@ class StylusInputRouter<TEvent>(
         if (frame.action == StylusAction.HOVER_EXIT) {
             isStylusHovering = false
             lastStylusActivityTimeMs = frame.eventTimeMs
-            onHoverStateChanged(HoverCursorState(isVisible = false))
+            onHoverStateChanged(HoverCursorState(isVisible = false, isHovering = false))
             return true
         }
 
@@ -620,6 +623,7 @@ class StylusInputRouter<TEvent>(
         onHoverStateChanged(
             HoverCursorState(
                 isVisible = false,
+                isHovering = true,
                 screenXPx = pointer.xPx,
                 screenYPx = pointer.yPx,
                 docXPt = docPt.xPt,
@@ -646,10 +650,12 @@ class StylusInputRouter<TEvent>(
         }
 
         oneEuroFilter.reset()
-        onHoverStateChanged(HoverCursorState(isVisible = false))
+        onHoverStateChanged(HoverCursorState(isVisible = false, isHovering = false))
 
         val isEraser = pointer.toolType == MotionEvent.TOOL_TYPE_ERASER
-        if (oneEuroFilter.isBypassed && frame.rawEvent != null) {
+        activeStrokeSnappedToRuler = !isEraser &&
+            rulerSnapScreenPoint?.invoke(pointer.xPx, pointer.yPx) != null
+        if (oneEuroFilter.isBypassed && !activeStrokeSnappedToRuler && frame.rawEvent != null) {
             wetStrokeSink.onStartRawStroke(frame.rawEvent, pointer.pointerId, isEraser)
         } else {
             val sample = toFilteredDocSample(
@@ -661,7 +667,7 @@ class StylusInputRouter<TEvent>(
                 tiltRadians = pointer.tiltRadians,
                 orientationRadians = pointer.orientationRadians,
                 isEraser = isEraser,
-                applyFilter = true
+                applyFilter = !activeStrokeSnappedToRuler
             )
             wetStrokeSink.onStartBatchStroke(sample, activeStrokeToolType)
         }
@@ -673,7 +679,7 @@ class StylusInputRouter<TEvent>(
     ) {
         val predictedEvent = predictorBridge?.predict()
         try {
-            if (oneEuroFilter.isBypassed && frame.rawEvent != null) {
+            if (oneEuroFilter.isBypassed && !activeStrokeSnappedToRuler && frame.rawEvent != null) {
                 wetStrokeSink.onAddToRawStroke(
                     realEvent = frame.rawEvent,
                     predictedEvent = predictedEvent,
@@ -694,7 +700,7 @@ class StylusInputRouter<TEvent>(
                             tiltRadians = h.tiltRadians,
                             orientationRadians = h.orientationRadians,
                             isEraser = isEraser,
-                            applyFilter = true
+                            applyFilter = !activeStrokeSnappedToRuler
                         )
                     )
                 }
@@ -708,7 +714,7 @@ class StylusInputRouter<TEvent>(
                         tiltRadians = activePointer.tiltRadians,
                         orientationRadians = activePointer.orientationRadians,
                         isEraser = isEraser,
-                        applyFilter = true
+                        applyFilter = !activeStrokeSnappedToRuler
                     )
                 )
 
@@ -761,7 +767,7 @@ class StylusInputRouter<TEvent>(
     ) {
         val pointerId = activeStrokePointerId ?: return
         val toolType = activeStrokeToolType
-        val wasBypassed = oneEuroFilter.isBypassed
+        val wasBypassed = oneEuroFilter.isBypassed && !activeStrokeSnappedToRuler
 
         try {
             if (wasBypassed && frame.rawEvent != null) {
@@ -782,7 +788,7 @@ class StylusInputRouter<TEvent>(
                                 tiltRadians = h.tiltRadians,
                                 orientationRadians = h.orientationRadians,
                                 isEraser = isEraser,
-                                applyFilter = true
+                                applyFilter = !activeStrokeSnappedToRuler
                             )
                         )
                     }
@@ -796,7 +802,7 @@ class StylusInputRouter<TEvent>(
                             tiltRadians = pointer.tiltRadians,
                             orientationRadians = pointer.orientationRadians,
                             isEraser = isEraser,
-                            applyFilter = true
+                            applyFilter = !activeStrokeSnappedToRuler
                         )
                     )
                     out
@@ -808,6 +814,7 @@ class StylusInputRouter<TEvent>(
         } finally {
             activeStrokePointerId = null
             activeStrokeIsStylus = false
+            activeStrokeSnappedToRuler = false
             oneEuroFilter.reset()
         }
     }
@@ -823,7 +830,14 @@ class StylusInputRouter<TEvent>(
         isEraser: Boolean,
         applyFilter: Boolean
     ): StylusPointSample {
-        val docPt = transformMatrix.screenToDoc(xPx, yPx)
+        val snappedCoords = if (activeStrokeSnappedToRuler && !isEraser) {
+            rulerSnapScreenPoint?.invoke(xPx, yPx)
+        } else {
+            null
+        }
+        val effectiveXPx = snappedCoords?.first ?: xPx
+        val effectiveYPx = snappedCoords?.second ?: yPx
+        val docPt = transformMatrix.screenToDoc(effectiveXPx, effectiveYPx)
         val finalPt = if (applyFilter) {
             val filtered = oneEuroFilter.filterNanos(docPt.xPt, docPt.yPt, eventTimeNanos)
             filtered
@@ -1126,6 +1140,7 @@ class StylusInputRouter<TEvent>(
             wetStrokeSink.onCancelActiveStroke()
             activeStrokePointerId = null
             activeStrokeIsStylus = false
+            activeStrokeSnappedToRuler = false
             oneEuroFilter.reset()
         }
     }

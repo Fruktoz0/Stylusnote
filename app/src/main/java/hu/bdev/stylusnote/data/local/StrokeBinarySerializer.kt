@@ -52,6 +52,8 @@ object StrokeBinarySerializer {
     private const val OBJECT_TAG_CODE_BLOCK: Int = 8
     private const val OBJECT_TAG_CLOZE_TAPE: Int = 9
     private const val OBJECT_TAG_TABLE: Int = 10
+    private const val OBJECT_TAG_INK_CALLOUT: Int = 11
+    private const val OBJECT_TAG_TOC_CARD: Int = 12
 
     fun encodeStrokeRecord(record: PersistedStrokeRecord): ByteArray {
         val baos = ByteArrayOutputStream(256)
@@ -291,6 +293,8 @@ object StrokeBinarySerializer {
             is PageObject.CodeBlockObject -> OBJECT_TAG_CODE_BLOCK
             is PageObject.ClozeTapeObject -> OBJECT_TAG_CLOZE_TAPE
             is PageObject.TableObject -> OBJECT_TAG_TABLE
+            is PageObject.InkCalloutObject -> OBJECT_TAG_INK_CALLOUT
+            is PageObject.TocCardObject -> OBJECT_TAG_TOC_CARD
         }
         out.writeByte(tag)
         writeIdentifier(out, obj.id)
@@ -380,11 +384,38 @@ object StrokeBinarySerializer {
                 out.writeInt(obj.canonicalBorderColorArgb)
                 out.writeBoolean(obj.hasHeaderRow)
                 val rowHeights = obj.rowHeightsPt
-                if (rowHeights.size == obj.rows) {
-                    out.writeInt(rowHeights.size)
-                    for (h in rowHeights) {
+                val colWidths = obj.colWidthsPt
+                if (rowHeights.size == obj.rows || colWidths.size == obj.columns) {
+                    val resolvedRows = obj.resolvedRowHeightsPt()
+                    out.writeInt(resolvedRows.size)
+                    for (h in resolvedRows) {
                         out.writeFloat(h)
                     }
+                    if (colWidths.size == obj.columns) {
+                        out.writeInt(colWidths.size)
+                        for (w in colWidths) {
+                            out.writeFloat(w)
+                        }
+                    }
+                }
+            }
+            is PageObject.InkCalloutObject -> {
+                writeUtfString(out, obj.title)
+                out.writeInt(obj.badgeColorArgb)
+                out.writeFloat(obj.expandedWidthPt)
+                out.writeFloat(obj.expandedHeightPt)
+                out.writeLong(obj.createdAtEpochMs)
+                writeEmbeddedStrokeList(out, obj.strokes)
+            }
+            is PageObject.TocCardObject -> {
+                writeUtfString(out, obj.title)
+                out.writeInt(obj.entries.size)
+                for (entry in obj.entries) {
+                    writeUtfString(out, entry.label)
+                    writeIdentifier(out, entry.targetPageId)
+                    out.writeInt(entry.displayPageNumber)
+                    out.writeBoolean(entry.isBookmark)
+                    out.writeInt(entry.colorArgb)
                 }
             }
         }
@@ -565,16 +596,8 @@ object StrokeBinarySerializer {
                 val strokeWidthPt = input.readFloat().coerceIn(0.4f, 6f)
                 val borderColor = input.readInt()
                 val hasHeader = input.readBoolean()
-                val rowHeightsPt = if (input.available() >= 4) {
-                    val count = input.readInt()
-                    if (count == rows && input.available() >= count * 4) {
-                        List(count) { input.readFloat().coerceAtLeast(8f) }
-                    } else {
-                        emptyList()
-                    }
-                } else {
-                    emptyList()
-                }
+                val rowHeightsPt = readOptionalAxisList(input, rows, minVal = 8f)
+                val colWidthsPt = readOptionalAxisList(input, cols, minVal = 16f)
                 PageObject.TableObject(
                     id = id,
                     zOrder = zOrder,
@@ -584,7 +607,50 @@ object StrokeBinarySerializer {
                     borderStrokeWidthPt = strokeWidthPt,
                     canonicalBorderColorArgb = borderColor,
                     hasHeaderRow = hasHeader,
-                    rowHeightsPt = rowHeightsPt
+                    rowHeightsPt = rowHeightsPt,
+                    colWidthsPt = colWidthsPt
+                )
+            }
+            OBJECT_TAG_INK_CALLOUT -> {
+                val title = readUtfString(input)
+                val badgeColorArgb = input.readInt()
+                val expandedW = input.readFloat().coerceIn(140f, 540f)
+                val expandedH = input.readFloat().coerceIn(110f, 520f)
+                val createdAt = input.readLong()
+                val strokes = readEmbeddedStrokeList(input)
+                PageObject.InkCalloutObject(
+                    id = id,
+                    zOrder = zOrder,
+                    bounds = bounds,
+                    title = title,
+                    badgeColorArgb = badgeColorArgb,
+                    expandedWidthPt = expandedW,
+                    expandedHeightPt = expandedH,
+                    strokes = strokes,
+                    createdAtEpochMs = createdAt
+                )
+            }
+            OBJECT_TAG_TOC_CARD -> {
+                val title = readUtfString(input)
+                val entryCount = input.readInt().coerceAtLeast(0)
+                val entries = ArrayList<PageObject.TocEntry>(entryCount)
+                for (i in 0 until entryCount) {
+                    entries.add(
+                        PageObject.TocEntry(
+                            label = readUtfString(input),
+                            targetPageId = readIdentifier(input),
+                            displayPageNumber = input.readInt(),
+                            isBookmark = input.readBoolean(),
+                            colorArgb = input.readInt()
+                        )
+                    )
+                }
+                PageObject.TocCardObject(
+                    id = id,
+                    zOrder = zOrder,
+                    bounds = bounds,
+                    title = title,
+                    entries = entries
                 )
             }
             else -> throw IOException("Unknown PageObject tag: $tag")
@@ -775,6 +841,17 @@ object StrokeBinarySerializer {
             out.writeInt(encoded.size)
             out.write(encoded)
         }
+    }
+
+    private fun readOptionalAxisList(
+        input: DataInputStream,
+        expectedCount: Int,
+        minVal: Float
+    ): List<Float> {
+        if (input.available() < 4) return emptyList()
+        val count = input.readInt()
+        if (count != expectedCount || input.available() < count * 4) return emptyList()
+        return List(count) { input.readFloat().coerceAtLeast(minVal) }
     }
 
     private fun readEmbeddedStrokeList(input: DataInputStream): List<PersistedStrokeRecord> {

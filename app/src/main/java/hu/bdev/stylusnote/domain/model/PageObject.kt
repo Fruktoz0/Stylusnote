@@ -472,49 +472,70 @@ sealed interface PageObject {
         val borderStrokeWidthPt: Float = DEFAULT_BORDER_WIDTH_PT,
         val canonicalBorderColorArgb: Int = DEFAULT_BORDER_COLOR_ARGB,
         val hasHeaderRow: Boolean = true,
-        val rowHeightsPt: List<Float> = emptyList()
+        val rowHeightsPt: List<Float> = emptyList(),
+        val colWidthsPt: List<Float> = emptyList()
     ) : PageObject {
         init {
             require(rows in MIN_ROWS..MAX_ROWS) { "rows must be $MIN_ROWS..$MAX_ROWS" }
             require(columns in MIN_COLS..MAX_COLS) { "columns must be $MIN_COLS..$MAX_COLS" }
         }
 
+        private fun resolveAxisSizesPt(
+            count: Int,
+            rawSizesPt: List<Float>,
+            totalSizePt: Float,
+            minFallbackSizePt: Float
+        ): List<Float> {
+            val safeTotal = totalSizePt.coerceAtLeast(count * minFallbackSizePt)
+            if (rawSizesPt.size == count && rawSizesPt.all { it > 1f }) {
+                val sum = rawSizesPt.sum().coerceAtLeast(1f)
+                val norm = safeTotal / sum
+                return rawSizesPt.map { it * norm }
+            }
+            val eq = safeTotal / count.toFloat()
+            return List(count) { eq }
+        }
+
+        private fun cumulativeBoundaries(startPt: Float, endPt: Float, sizes: List<Float>): FloatArray {
+            val res = FloatArray(sizes.size + 1)
+            res[0] = startPt
+            var acc = startPt
+            for (i in sizes.indices) {
+                acc += sizes[i]
+                res[i + 1] = if (i == sizes.lastIndex) endPt else acc
+            }
+            return res
+        }
+
         /**
          * Resolves per-row heights summing cleanly to [DocRect.heightPt], falling back to uniform
          * row heights when [rowHeightsPt] is empty or from a legacy `.snote` file.
          */
-        fun resolvedRowHeightsPt(): List<Float> {
-            val totalH = bounds.heightPt.coerceAtLeast(rows * 8f)
-            if (rowHeightsPt.size == rows && rowHeightsPt.all { it > 1f }) {
-                val sum = rowHeightsPt.sum().coerceAtLeast(1f)
-                val norm = totalH / sum
-                return rowHeightsPt.map { it * norm }
-            }
-            val eq = totalH / rows.toFloat()
-            return List(rows) { eq }
-        }
+        fun resolvedRowHeightsPt(): List<Float> =
+            resolveAxisSizesPt(rows, rowHeightsPt, bounds.heightPt, minFallbackSizePt = 8f)
 
-        fun rowBoundaryYPts(): FloatArray {
-            val heights = resolvedRowHeightsPt()
-            val ys = FloatArray(rows + 1)
-            ys[0] = bounds.topPt
-            var acc = bounds.topPt
-            for (r in 0 until rows) {
-                acc += heights[r]
-                ys[r + 1] = if (r == rows - 1) bounds.bottomPt else acc
-            }
-            return ys
-        }
+        /**
+         * Resolves per-column widths summing cleanly to [DocRect.widthPt], falling back to uniform
+         * column widths when [colWidthsPt] is empty or from a legacy/XVII `.snote` file.
+         */
+        fun resolvedColWidthsPt(): List<Float> =
+            resolveAxisSizesPt(columns, colWidthsPt, bounds.widthPt, minFallbackSizePt = 16f)
+
+        fun rowBoundaryYPts(): FloatArray =
+            cumulativeBoundaries(bounds.topPt, bounds.bottomPt, resolvedRowHeightsPt())
+
+        fun colBoundaryXPts(): FloatArray =
+            cumulativeBoundaries(bounds.leftPt, bounds.rightPt, resolvedColWidthsPt())
 
         fun cellBounds(row: Int, col: Int): DocRect {
             val r = row.coerceIn(0, rows - 1)
             val c = col.coerceIn(0, columns - 1)
-            val colW = bounds.widthPt / columns.toFloat()
+            val xs = colBoundaryXPts()
             val ys = rowBoundaryYPts()
             return DocRect(
-                leftPt = bounds.leftPt + c * colW,
+                leftPt = xs[c],
                 topPt = ys[r],
-                rightPt = bounds.leftPt + (c + 1) * colW,
+                rightPt = xs[c + 1],
                 bottomPt = ys[r + 1]
             )
         }
@@ -523,8 +544,14 @@ sealed interface PageObject {
             if (xPt < bounds.leftPt || xPt > bounds.rightPt || yPt < bounds.topPt || yPt > bounds.bottomPt) {
                 return null
             }
-            val colW = (bounds.widthPt / columns.toFloat()).coerceAtLeast(1f)
-            val col = ((xPt - bounds.leftPt) / colW).toInt().coerceIn(0, columns - 1)
+            val xs = colBoundaryXPts()
+            var col = columns - 1
+            for (c in 0 until columns) {
+                if (xPt <= xs[c + 1] + 0.01f) {
+                    col = c
+                    break
+                }
+            }
             val ys = rowBoundaryYPts()
             var row = rows - 1
             for (r in 0 until rows) {
@@ -543,7 +570,7 @@ sealed interface PageObject {
         fun withRowHeight(row: Int, newRowHeightPt: Float): Pair<TableObject, Float> {
             val r = row.coerceIn(0, rows - 1)
             val currentHeights = resolvedRowHeightsPt().toMutableList()
-            val clampedNewH = newRowHeightPt.coerceAtLeast(14f)
+            val clampedNewH = newRowHeightPt.coerceAtLeast(18f)
             val deltaY = clampedNewH - currentHeights[r]
             currentHeights[r] = clampedNewH
             val updatedBounds = bounds.copy(bottomPt = bounds.bottomPt + deltaY)
@@ -553,19 +580,82 @@ sealed interface PageObject {
             ) to deltaY
         }
 
+        /**
+         * Updates [col]'s width to [newColWidthPt] and returns the updated [TableObject] together
+         * with the horizontal shift `deltaX` applied to columns to the right of [col].
+         */
+        fun withColWidth(col: Int, newColWidthPt: Float): Pair<TableObject, Float> {
+            val c = col.coerceIn(0, columns - 1)
+            val currentWidths = resolvedColWidthsPt().toMutableList()
+            val clampedNewW = newColWidthPt.coerceAtLeast(24f)
+            val deltaX = clampedNewW - currentWidths[c]
+            currentWidths[c] = clampedNewW
+            val updatedBounds = bounds.copy(rightPt = bounds.rightPt + deltaX)
+            return copy(
+                bounds = updatedBounds,
+                colWidthsPt = currentWidths
+            ) to deltaX
+        }
+
+        fun withAppendedRow(): TableObject? {
+            if (rows >= MAX_ROWS) return null
+            val heights = resolvedRowHeightsPt().toMutableList()
+            val avgH = (heights.lastOrNull() ?: (bounds.heightPt / rows)).coerceAtLeast(24f)
+            heights.add(avgH)
+            return copy(
+                rows = rows + 1,
+                bounds = bounds.copy(bottomPt = bounds.bottomPt + avgH),
+                rowHeightsPt = heights
+            )
+        }
+
+        fun withRemovedLastRow(): TableObject? {
+            if (rows <= MIN_ROWS) return null
+            val heights = resolvedRowHeightsPt().toMutableList()
+            val removedH = heights.removeAt(heights.lastIndex)
+            return copy(
+                rows = rows - 1,
+                bounds = bounds.copy(bottomPt = (bounds.bottomPt - removedH).coerceAtLeast(bounds.topPt + 18f)),
+                rowHeightsPt = heights
+            )
+        }
+
+        fun withAppendedColumn(): TableObject? {
+            if (columns >= MAX_COLS) return null
+            val widths = resolvedColWidthsPt().toMutableList()
+            val avgW = (widths.lastOrNull() ?: (bounds.widthPt / columns)).coerceAtLeast(36f)
+            widths.add(avgW)
+            return copy(
+                columns = columns + 1,
+                bounds = bounds.copy(rightPt = bounds.rightPt + avgW),
+                colWidthsPt = widths
+            )
+        }
+
+        fun withRemovedLastColumn(): TableObject? {
+            if (columns <= MIN_COLS) return null
+            val widths = resolvedColWidthsPt().toMutableList()
+            val removedW = widths.removeAt(widths.lastIndex)
+            return copy(
+                columns = columns - 1,
+                bounds = bounds.copy(rightPt = (bounds.rightPt - removedW).coerceAtLeast(bounds.leftPt + 24f)),
+                colWidthsPt = widths
+            )
+        }
+
         override fun transform(affine: AffineTransform2D): PageObject {
             val scale = affine.averageScaleFactor()
             val newCenter = affine.transformPoint(bounds.centerXPt, bounds.centerYPt)
             val halfW = (bounds.widthPt * 0.5f * scale).coerceAtLeast(columns * 18f)
             val halfH = (bounds.heightPt * 0.5f * scale).coerceAtLeast(rows * 14f)
-            val scaledHeights = if (rowHeightsPt.size == rows) {
-                val totalNewH = halfH * 2f
-                val rawScaled = rowHeightsPt.map { (it * scale).coerceAtLeast(14f) }
-                val rawSum = rawScaled.sum().coerceAtLeast(1f)
-                rawScaled.map { it * (totalNewH / rawSum) }
-            } else {
-                emptyList()
-            }
+            fun scaleSizes(raw: List<Float>, expectedCount: Int, targetTotal: Float, minItem: Float): List<Float> =
+                if (raw.size == expectedCount) {
+                    val scaled = raw.map { (it * scale).coerceAtLeast(minItem) }
+                    val sum = scaled.sum().coerceAtLeast(1f)
+                    scaled.map { it * (targetTotal / sum) }
+                } else {
+                    emptyList()
+                }
             return copy(
                 bounds = DocRect(
                     leftPt = newCenter.xPt - halfW,
@@ -573,7 +663,8 @@ sealed interface PageObject {
                     rightPt = newCenter.xPt + halfW,
                     bottomPt = newCenter.yPt + halfH
                 ),
-                rowHeightsPt = scaledHeights
+                rowHeightsPt = scaleSizes(rowHeightsPt, rows, halfH * 2f, 14f),
+                colWidthsPt = scaleSizes(colWidthsPt, columns, halfW * 2f, 18f)
             )
         }
 
@@ -598,6 +689,96 @@ sealed interface PageObject {
             const val DEFAULT_BORDER_COLOR_ARGB: Int = 0xFF334155.toInt()
         }
     }
+
+    /**
+     * Collapsible margin/PDF handwritten callout badge (`OBJECT_TAG_INK_CALLOUT = 11`).
+     * Renders compactly as a small badge on the page/PDF margin and expands on tap or Hover Peek
+     * to reveal up to 10+ lines of handwritten notes stored locally inside [strokes].
+     */
+    data class InkCalloutObject(
+        override val id: String,
+        override val zOrder: Long,
+        override val bounds: DocRect,
+        val title: String = "Megjegyzés",
+        val badgeColorArgb: Int = DEFAULT_BADGE_COLOR_ARGB,
+        val expandedWidthPt: Float = DEFAULT_EXPANDED_WIDTH_PT,
+        val expandedHeightPt: Float = DEFAULT_EXPANDED_HEIGHT_PT,
+        val strokes: List<PersistedStrokeRecord> = emptyList(),
+        val createdAtEpochMs: Long = 0L
+    ) : PageObject {
+        override fun transform(affine: AffineTransform2D): PageObject {
+            val transformed = affine.transformRect(bounds)
+            val cx = transformed.centerXPt
+            val cy = transformed.centerYPt
+            val halfW = (transformed.widthPt * 0.5f).coerceIn(16f, 44f)
+            val halfH = (transformed.heightPt * 0.5f).coerceIn(14f, 38f)
+            return copy(
+                bounds = DocRect(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+            )
+        }
+
+        override fun duplicateWith(
+            newId: String,
+            newZOrder: Long,
+            affine: AffineTransform2D
+        ): PageObject = (transform(affine) as InkCalloutObject).copy(
+            id = newId,
+            zOrder = newZOrder
+        )
+
+        override fun withCanonicalColorOrNull(canonicalColorArgb: Int): PageObject =
+            copy(badgeColorArgb = canonicalColorArgb)
+
+        companion object {
+            const val DEFAULT_BADGE_WIDTH_PT: Float = 40f
+            const val DEFAULT_BADGE_HEIGHT_PT: Float = 34f
+            const val DEFAULT_EXPANDED_WIDTH_PT: Float = 280f
+            const val DEFAULT_EXPANDED_HEIGHT_PT: Float = 230f
+            const val DEFAULT_BADGE_COLOR_ARGB: Int = 0xFF2563EB.toInt()
+        }
+    }
+
+    /** Single clickable navigation row inside [TocCardObject]. */
+    data class TocEntry(
+        val label: String,
+        val targetPageId: String,
+        val displayPageNumber: Int,
+        val isBookmark: Boolean = false,
+        val colorArgb: Int = 0xFF2563EB.toInt()
+    )
+
+    /**
+     * Auto-generated clickable Table of Contents block placed at the start of a notebook
+     * (`OBJECT_TAG_TOC_CARD = 12`). Tapping any entry jumps directly to [TocEntry.targetPageId].
+     */
+    data class TocCardObject(
+        override val id: String,
+        override val zOrder: Long,
+        override val bounds: DocRect,
+        val title: String = "Tartalomjegyzék",
+        val entries: List<TocEntry> = emptyList()
+    ) : PageObject {
+        override fun transform(affine: AffineTransform2D): PageObject {
+            val scaled = affine.transformRect(bounds)
+            return copy(
+                bounds = scaled.copy(
+                    rightPt = scaled.rightPt.coerceAtLeast(scaled.leftPt + 180f),
+                    bottomPt = scaled.bottomPt.coerceAtLeast(scaled.topPt + 120f)
+                )
+            )
+        }
+
+        override fun duplicateWith(
+            newId: String,
+            newZOrder: Long,
+            affine: AffineTransform2D
+        ): PageObject = (transform(affine) as TocCardObject).copy(
+            id = newId,
+            zOrder = newZOrder
+        )
+
+        override fun withCanonicalColorOrNull(canonicalColorArgb: Int): PageObject? = null
+    }
 }
 
 enum class ClozeTapePattern(val displayNameHu: String) {
@@ -620,7 +801,7 @@ object ObjectAttachmentGeometry {
             obj is PageObject.TableObject
 
     fun isUnderInkRenderedObject(obj: PageObject): Boolean =
-        isUnderInkAttachableObject(obj)
+        isUnderInkAttachableObject(obj) || obj is PageObject.InkCalloutObject
 
     fun rotationRadiansOf(obj: PageObject): Float = when (obj) {
         is PageObject.ImageObject -> obj.rotationRadians

@@ -288,4 +288,18 @@ flowchart LR
     DEBOUNCE --> FIT2["CellAutoFitEngine arányos skálázás + középre igazítás a cellán belül"]
 ```
 
+---
+
+## 19. Táblázat-Formázás, Margó-Jegyzet, Hover Peek, Mágneses Vonalzó, Auto-TOC & Piszkozat Fiók (XVIII. Ütem)
+
+```mermaid
+flowchart LR
+    TBL["Lehelyezett TableObject kijelölése"] --> TBAR["SelectedTableFormattingOverlay: oszlop-/sorhatár húzás + +/- Sor/Oszlop (1 atomi Undo)"]
+    CALL["PDF / lap margó-jelvény (InkCalloutObject)"] --> CEDIT["Koppintás → InkCalloutOverlay 10+ soros kézírásos szerkesztő (ESC/háttér zárás)"]
+    HOVER["Focus Pen Pro lebegés 180 ms (hover_peek_switch = BE)"] --> PEEK["HoverPeekBubbleOverlay: Callout / zárt ClozeTape / Ábra azonnali előnézet"]
+    RULER["dock_ruler_button → MagneticRulerOverlay"] --> RSNAP["2-ujjas mozgatás/forgatás (0°/30°/45°/60°/90° snap) + stylus élre vetítés"]
+    DRAWER["LeftPageDrawer → Tartalomjegyzék generálása"] --> TOC["Első oldali TocCardObject → sorra koppintva közvetlen ugrás a könyvjelzőhöz/oldalra"]
+    PAD["Jobb széli scratchpad_pull_tab"] --> SPAD["ScratchpadDrawerOverlay → Átemelés a lapra (viewport közepére 1 Undo-val)"]
+```
+
 

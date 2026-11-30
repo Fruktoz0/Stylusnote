@@ -577,6 +577,9 @@ interface BookmarkDao {
     @Query("SELECT * FROM bookmarks WHERE notebookId = :notebookId ORDER BY createdAtEpochMs DESC")
     fun observeBookmarksForNotebook(notebookId: String): Flow<List<BookmarkEntity>>
 
+    @Query("SELECT * FROM bookmarks WHERE notebookId = :notebookId ORDER BY createdAtEpochMs DESC")
+    suspend fun getBookmarksForNotebook(notebookId: String): List<BookmarkEntity>
+
     @Query("SELECT * FROM bookmarks ORDER BY createdAtEpochMs DESC")
     fun observeAllBookmarks(): Flow<List<BookmarkEntity>>
 

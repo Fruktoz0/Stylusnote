@@ -1,0 +1,233 @@
+package hu.bdev.stylusnote.domain
+
+import hu.bdev.stylusnote.core.hardware.StylusPointSample
+import hu.bdev.stylusnote.core.math.DocRect
+import hu.bdev.stylusnote.core.math.HoverPeekResolver
+import hu.bdev.stylusnote.core.math.HoverPeekTarget
+import hu.bdev.stylusnote.core.math.MagneticRulerGeometry
+import hu.bdev.stylusnote.core.math.MagneticRulerState
+import hu.bdev.stylusnote.core.toc.NotebookTocGenerator
+import hu.bdev.stylusnote.data.local.StrokeBinarySerializer
+import hu.bdev.stylusnote.domain.model.BrushConfig
+import hu.bdev.stylusnote.domain.model.BrushToolType
+import hu.bdev.stylusnote.domain.model.PageObject
+import hu.bdev.stylusnote.domain.model.PersistedStrokeRecord
+import hu.bdev.stylusnote.domain.model.StrokeLayerType
+import hu.bdev.stylusnote.domain.repository.CanvasStateHolder
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class XviiiPhaseValidationUnitTest {
+
+    @Test
+    fun tableObjectColWidthsAndBinaryRoundTripPreserveVariableGrid() {
+        val original = PageObject.TableObject(
+            id = "tbl_var_1",
+            zOrder = 5L,
+            bounds = DocRect(40f, 80f, 340f, 200f),
+            rows = 3,
+            columns = 3,
+            hasHeaderRow = true,
+            rowHeightsPt = listOf(32f, 44f, 44f),
+            colWidthsPt = listOf(80f, 120f, 100f)
+        )
+
+        val (resizedCol, dx) = original.withColWidth(1, 160f)
+        assertEquals(40f, dx, 0.05f)
+        assertEquals(380f, resizedCol.bounds.rightPt, 0.05f)
+
+        val appendedCol = resizedCol.withAppendedColumn()!!
+        assertEquals(4, appendedCol.columns)
+        val appendedRow = appendedCol.withAppendedRow()!!
+        assertEquals(4, appendedRow.rows)
+
+        val payload = StrokeBinarySerializer.encodePageObject(appendedRow)
+        val decoded = StrokeBinarySerializer.decodePageObject(payload) as PageObject.TableObject
+        assertEquals(appendedRow.rows, decoded.rows)
+        assertEquals(appendedRow.columns, decoded.columns)
+        assertEquals(appendedRow.resolvedRowHeightsPt().size, decoded.resolvedRowHeightsPt().size)
+        assertEquals(appendedRow.resolvedColWidthsPt().size, decoded.resolvedColWidthsPt().size)
+        assertEquals(160f, decoded.resolvedColWidthsPt()[1], 0.5f)
+    }
+
+    @Test
+    fun inkCalloutAndTocCardBinaryRoundTripPreservesContent() {
+        val stroke = PersistedStrokeRecord(
+            id = "callout_s1",
+            layer = StrokeLayerType.INK,
+            zOrder = 1L,
+            brushConfig = BrushConfig(toolType = BrushToolType.FOUNTAIN_PEN, sizePt = 1.6f),
+            canonicalColorArgb = 0xFF2563EB.toInt(),
+            sizePt = 1.6f,
+            samples = listOf(
+                StylusPointSample(12f, 14f, 0L, 0.5f, 0f, 0f, false),
+                StylusPointSample(48f, 32f, 15L, 0.6f, 0f, 0f, false)
+            ),
+            bounds = DocRect(12f, 14f, 48f, 32f)
+        )
+        val callout = PageObject.InkCalloutObject(
+            id = "callout_1",
+            zOrder = 8L,
+            bounds = DocRect(500f, 120f, 540f, 154f),
+            title = "Bizonyítás",
+            badgeColorArgb = 0xFF2563EB.toInt(),
+            strokes = listOf(stroke)
+        )
+        val decodedCallout = StrokeBinarySerializer.decodePageObject(
+            StrokeBinarySerializer.encodePageObject(callout)
+        ) as PageObject.InkCalloutObject
+        assertEquals("Bizonyítás", decodedCallout.title)
+        assertEquals(1, decodedCallout.strokes.size)
+        assertEquals(2, decodedCallout.strokes.first().samples.size)
+
+        val toc = PageObject.TocCardObject(
+            id = "toc_1",
+            zOrder = 9L,
+            bounds = DocRect(42f, 48f, 553f, 260f),
+            title = "Tartalomjegyzék",
+            entries = listOf(
+                PageObject.TocEntry("Bevezetés", "p1", 2, isBookmark = false),
+                PageObject.TocEntry("Fontos tétel", "p2", 3, isBookmark = true)
+            )
+        )
+        val decodedToc = StrokeBinarySerializer.decodePageObject(
+            StrokeBinarySerializer.encodePageObject(toc)
+        ) as PageObject.TocCardObject
+        assertEquals(2, decodedToc.entries.size)
+        assertTrue(decodedToc.entries[1].isBookmark)
+        assertEquals("p2", decodedToc.entries[1].targetPageId)
+    }
+
+    @Test
+    fun hoverPeekResolverFindsCalloutAndMaskedClozeRespectingRevealedSet() {
+        val callout = PageObject.InkCalloutObject(
+            id = "c1",
+            zOrder = 2L,
+            bounds = DocRect(100f, 100f, 140f, 134f)
+        )
+        val cloze = PageObject.ClozeTapeObject(
+            id = "cl1",
+            zOrder = 5L,
+            bounds = DocRect(200f, 200f, 320f, 230f),
+            label = "Rejtett képlet"
+        )
+        val img = PageObject.ImageObject(
+            id = "img1",
+            zOrder = 1L,
+            bounds = DocRect(200f, 190f, 340f, 310f),
+            imageAssetRelativePath = "images/sample.png"
+        )
+        val list = listOf(callout, cloze, img)
+
+        val hitCallout = HoverPeekResolver.resolveTargetAt(118f, 115f, list)
+        assertTrue(hitCallout is HoverPeekTarget.CalloutPeek)
+
+        val hitCloze = HoverPeekResolver.resolveTargetAt(240f, 215f, list, revealedClozeTapeIds = emptySet())
+        assertTrue(hitCloze is HoverPeekTarget.ClozePeek)
+
+        // When cloze is already revealed, underlying image peek is returned instead
+        val hitAfterReveal = HoverPeekResolver.resolveTargetAt(240f, 215f, list, revealedClozeTapeIds = setOf("cl1"))
+        assertTrue(hitAfterReveal is HoverPeekTarget.ImagePeek)
+
+        assertNull(HoverPeekResolver.resolveTargetAt(10f, 10f, list))
+    }
+
+    @Test
+    fun magneticRulerSnapsCanonicalAnglesAndProjectsPointsToEdge() {
+        val snapped45 = MagneticRulerGeometry.snapAngle(43.5f)
+        assertTrue(snapped45.isMagneticallySnapped)
+        assertEquals(45f, snapped45.angleDeg, 0.01f)
+
+        val free22 = MagneticRulerGeometry.snapAngle(22f)
+        assertEquals(false, free22.isMagneticallySnapped)
+
+        val ruler = MagneticRulerState(
+            isVisible = true,
+            centerXPx = 500f,
+            centerYPx = 400f,
+            angleDeg = 0f,
+            lengthPx = 600f,
+            thicknessPx = 80f
+        )
+        // Top edge sits at y = 360f; stylus point at (450f, 342f) is within 44f snap radius
+        val snap = ruler.snapPointToRulerEdge(450f, 342f)
+        assertNotNull(snap)
+        assertEquals(450f, snap!!.snappedScreenXPx, 0.1f)
+        assertEquals(360f, snap.snappedScreenYPx, 0.1f)
+        assertTrue(snap.isTopEdge)
+
+        // Point far away from ruler edges should not snap
+        assertNull(ruler.snapPointToRulerEdge(450f, 150f))
+    }
+
+    @Test
+    fun notebookTocGeneratorSortsTitlesAndBookmarksAndRefreshesIdempotently() {
+        val entries = NotebookTocGenerator.buildEntries(
+            pages = listOf(
+                NotebookTocGenerator.TocSourcePage("p3", 3, "Integrálás"),
+                NotebookTocGenerator.TocSourcePage("p1", 1, "Határérték"),
+                NotebookTocGenerator.TocSourcePage("p2", 2, null)
+            ),
+            bookmarks = listOf(
+                NotebookTocGenerator.TocSourceBookmark("p2", "Fontos példa", 0xFFDC2626.toInt())
+            )
+        )
+        assertEquals(3, entries.size)
+        assertEquals("Határérték", entries[0].label)
+        assertEquals("Fontos példa", entries[1].label)
+        assertEquals("Integrálás", entries[2].label)
+
+        val firstCard = NotebookTocGenerator.createOrRefreshTocCard(emptyList(), entries)
+        val refreshed = NotebookTocGenerator.createOrRefreshTocCard(listOf(firstCard), entries.take(1))
+        assertEquals(firstCard.id, refreshed.id)
+        assertEquals(firstCard.zOrder, refreshed.zOrder)
+        assertEquals(1, refreshed.entries.size)
+    }
+
+    @Test
+    fun tableDividerResizeAndStructureMutationSupportOneStepUndo() {
+        val holder = CanvasStateHolder()
+        val table = PageObject.TableObject(
+            id = "t_resize",
+            zOrder = 1L,
+            bounds = DocRect(50f, 50f, 250f, 150f),
+            rows = 2,
+            columns = 2
+        )
+        holder.addPageObject(table)
+
+        val res = holder.resizeTableDivider(
+            tableId = table.id,
+            isColumnDivider = true,
+            dividerIndex = 0,
+            newCellSizePt = 140f
+        )
+        assertNotNull(res)
+        assertEquals(290f, res!!.updatedTable.bounds.rightPt, 0.5f)
+        assertEquals(140f, res.updatedTable.resolvedColWidthsPt()[0], 0.5f)
+
+        val addedCol = holder.mutateTableStructure(
+            tableId = table.id,
+            mutation = CanvasStateHolder.TableStructureMutation.ADD_COL
+        )
+        assertNotNull(addedCol)
+        assertEquals(3, addedCol!!.updatedTable.columns)
+
+        assertNotNull(holder.undoWithAction())
+        assertEquals(2, (holder.getPageObject(table.id) as PageObject.TableObject).columns)
+
+        assertNotNull(holder.undoWithAction())
+        val reverted = holder.getPageObject(table.id) as PageObject.TableObject
+        assertEquals(250f, reverted.bounds.rightPt, 0.5f)
+    }
+
+    @Test
+    fun rulerDefaultDimensionsAreWideAndTallEnoughForComfort() {
+        val defaultState = MagneticRulerState()
+        assertTrue(defaultState.lengthPx >= 900f)
+        assertTrue(defaultState.thicknessPx >= 110f)
+    }
+}

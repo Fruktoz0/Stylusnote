@@ -1238,6 +1238,7 @@ fun PageObjectsOverlayLayer(
     onEditCodeBlock: (PageObject.CodeBlockObject) -> Unit = {},
     onEditLatex: (PageObject.LatexObject) -> Unit = {},
     onPlotLatexFunction: (PageObject.LatexObject) -> Unit = {},
+    onNavigateToTocPage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // Reading viewportTransformTick forces Compose to track pan/zoom changes on the paper so objects stick 1:1.
@@ -1327,7 +1328,11 @@ fun PageObjectsOverlayLayer(
             pageObjects.sortedBy { if (it is PageObject.ClozeTapeObject) 1 else 0 }
         }
         for (rawObj in orderedObjects) {
-            if (rawObj is PageObject.PdfPageRefObject || rawObj is PageObject.TableObject) continue
+            if (
+                rawObj is PageObject.PdfPageRefObject ||
+                rawObj is PageObject.TableObject ||
+                rawObj is PageObject.InkCalloutObject
+            ) continue
             val lassoObj = if (liveLassoAffine != null && rawObj.id in lassoPreviewObjectIds) {
                 rawObj.transform(liveLassoAffine)
             } else {
@@ -1462,6 +1467,14 @@ fun PageObjectsOverlayLayer(
                     )
 
                     is PageObject.TableObject -> Unit
+
+                    is PageObject.InkCalloutObject -> Unit
+
+                    is PageObject.TocCardObject -> TocCardOverlayNode(
+                        tocCard = obj,
+                        isSelected = isSelected,
+                        onNavigateToPage = onNavigateToTocPage
+                    )
                 }
             }
 
@@ -1564,6 +1577,89 @@ fun PageObjectsOverlayLayer(
                     onDeselect = { onSelectObject(null) },
                     onRequestStepByStep = onRequestStepByStep
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TocCardOverlayNode(
+    tocCard: PageObject.TocCardObject,
+    isSelected: Boolean,
+    onNavigateToPage: (String) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .border(
+                width = if (isSelected) 2.dp else 1.dp,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(12.dp)
+            )
+            .testTag("toc_card_${tocCard.id}"),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        tonalElevation = 2.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = tocCard.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            HorizontalDivider()
+            if (tocCard.entries.isEmpty()) {
+                Text(
+                    text = "Nincs elnevezett oldal vagy könyvjelző ebben a füzetben.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                for (entry in tocCard.entries) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                            .clickable { onNavigateToPage(entry.targetPageId) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .testTag("toc_entry_${entry.targetPageId}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(entry.colorArgb))
+                            )
+                            Text(
+                                text = if (entry.isBookmark) "★ ${entry.label}" else entry.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (entry.isBookmark) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = "${entry.displayPageNumber}. oldal",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
         }
     }

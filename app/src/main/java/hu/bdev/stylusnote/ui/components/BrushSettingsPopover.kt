@@ -350,6 +350,8 @@ fun BrushSettingsPopover(
     onPieMenuTriggerModeChange: (StylusPieMenuTriggerMode) -> Unit = {},
     cellAutoFitEnabled: Boolean = true,
     onToggleCellAutoFit: (Boolean) -> Unit = {},
+    hoverPeekEnabled: Boolean = true,
+    onToggleHoverPeek: (Boolean) -> Unit = {},
     onConfigChange: (BrushConfig) -> Unit,
     onSavePresetSlot: (Int, BrushConfig) -> Unit,
     onApplyPreset: (BrushConfig) -> Unit,
@@ -1293,6 +1295,35 @@ fun BrushSettingsPopover(
                                             checked = cellAutoFitEnabled,
                                             onCheckedChange = onToggleCellAutoFit,
                                             modifier = Modifier.testTag("cell_autofit_switch")
+                                        )
+                                    }
+
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Varázslencse (Hover Peek)",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = "Toll lebegtetésével összecsukott jegyzet, szalag vagy ábra előnézete",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = hoverPeekEnabled,
+                                            onCheckedChange = onToggleHoverPeek,
+                                            modifier = Modifier.testTag("hover_peek_switch")
                                         )
                                     }
 

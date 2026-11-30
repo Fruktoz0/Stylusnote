@@ -380,7 +380,8 @@ object TableCanvasRenderer {
             canonicalBorderColorArgb = obj.canonicalBorderColorArgb,
             hasHeaderRow = obj.hasHeaderRow,
             isOledMode = isOledMode,
-            rowHeightsPt = obj.rowHeightsPt
+            rowHeightsPt = obj.rowHeightsPt,
+            colWidthsPt = obj.colWidthsPt
         )
     }
 
@@ -393,7 +394,8 @@ object TableCanvasRenderer {
         canonicalBorderColorArgb: Int,
         hasHeaderRow: Boolean,
         isOledMode: Boolean,
-        rowHeightsPt: List<Float> = emptyList()
+        rowHeightsPt: List<Float> = emptyList(),
+        colWidthsPt: List<Float> = emptyList()
     ) {
         val safeRows = rows.coerceIn(PageObject.TableObject.MIN_ROWS, PageObject.TableObject.MAX_ROWS)
         val safeCols = columns.coerceIn(PageObject.TableObject.MIN_COLS, PageObject.TableObject.MAX_COLS)
@@ -406,23 +408,8 @@ object TableCanvasRenderer {
             canonicalBorderColorArgb
         }
         val strokePt = borderStrokeWidthPt.coerceIn(0.4f, 6f)
-        val rowBoundariesY = FloatArray(safeRows + 1)
-        rowBoundariesY[0] = rect.top
-        if (rowHeightsPt.size == safeRows && rowHeightsPt.all { it > 1f }) {
-            val rawSum = rowHeightsPt.sum().coerceAtLeast(1f)
-            val norm = rect.height() / rawSum
-            var acc = rect.top
-            for (r in 0 until safeRows) {
-                acc += rowHeightsPt[r] * norm
-                rowBoundariesY[r + 1] = if (r == safeRows - 1) rect.bottom else acc
-            }
-        } else {
-            val rowHeight = rect.height() / safeRows.toFloat()
-            for (r in 1..safeRows) {
-                rowBoundariesY[r] = if (r == safeRows) rect.bottom else rect.top + r * rowHeight
-            }
-        }
-        val colWidth = rect.width() / safeCols.toFloat()
+        val rowBoundariesY = resolveBoundaryCoords(rect.top, rect.bottom, safeRows, rowHeightsPt)
+        val colBoundariesX = resolveBoundaryCoords(rect.left, rect.right, safeCols, colWidthsPt)
 
         // Optional header-row tint rendered cleanly beneath ink
         if (hasHeaderRow && safeRows >= 2) {
@@ -455,7 +442,7 @@ object TableCanvasRenderer {
 
         // Vertical interior dividers
         for (c in 1 until safeCols) {
-            val x = rect.left + c * colWidth
+            val x = colBoundariesX[c]
             canvas.drawLine(x, rect.top, x, rect.bottom, innerPaint)
         }
 
@@ -468,5 +455,81 @@ object TableCanvasRenderer {
             color = displayColor
         }
         canvas.drawRect(rect, outerPaint)
+    }
+
+    private fun resolveBoundaryCoords(
+        startCoord: Float,
+        endCoord: Float,
+        count: Int,
+        rawSizesPt: List<Float>
+    ): FloatArray {
+        val total = endCoord - startCoord
+        val coords = FloatArray(count + 1)
+        coords[0] = startCoord
+        if (rawSizesPt.size == count && rawSizesPt.all { it > 1f }) {
+            val rawSum = rawSizesPt.sum().coerceAtLeast(1f)
+            val norm = total / rawSum
+            var acc = startCoord
+            for (i in 0 until count) {
+                acc += rawSizesPt[i] * norm
+                coords[i + 1] = if (i == count - 1) endCoord else acc
+            }
+        } else {
+            val step = total / count.toFloat()
+            for (i in 1..count) {
+                coords[i] = if (i == count) endCoord else startCoord + i * step
+            }
+        }
+        return coords
+    }
+}
+
+/**
+ * Shared native Android [Canvas] renderer for collapsed [PageObject.InkCalloutObject] margin badges
+ * (and optional inline stroke thumbnail preview), used by both PDF vector export and page thumbnails.
+ */
+object InkCalloutCanvasRenderer {
+    fun drawBadge(
+        canvas: Canvas,
+        obj: PageObject.InkCalloutObject,
+        isOledMode: Boolean
+    ) {
+        val rect = RectF(obj.bounds.leftPt, obj.bounds.topPt, obj.bounds.rightPt, obj.bounds.bottomPt)
+        if (rect.width() < 8f || rect.height() < 8f) return
+        val baseColor = if (isOledMode) {
+            ColorLuminanceInverter.invertArgbLuminance(obj.badgeColorArgb)
+        } else {
+            obj.badgeColorArgb
+        }
+        val radius = (minOf(rect.width(), rect.height()) * 0.28f).coerceIn(4f, 12f)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = baseColor
+            alpha = if (isOledMode) 52 else 34
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f
+            color = baseColor
+        }
+        canvas.drawRoundRect(rect, radius, radius, fillPaint)
+        canvas.drawRoundRect(rect, radius, radius, borderPaint)
+
+        // Small horizontal lines inside badge denoting collapsible ink note
+        val padX = rect.width() * 0.24f
+        val lineCount = if (obj.strokes.isNotEmpty()) 3 else 2
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+            strokeCap = Paint.Cap.ROUND
+            color = baseColor
+        }
+        for (i in 0 until lineCount) {
+            val y = rect.top + rect.height() * (0.34f + i * 0.18f)
+            val endX = if (i == lineCount - 1) rect.right - padX * 1.4f else rect.right - padX
+            if (endX > rect.left + padX) {
+                canvas.drawLine(rect.left + padX, y, endX, y, linePaint)
+            }
+        }
     }
 }

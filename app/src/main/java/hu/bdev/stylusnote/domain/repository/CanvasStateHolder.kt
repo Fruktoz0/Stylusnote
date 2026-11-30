@@ -1578,6 +1578,158 @@ class CanvasStateHolder(
         }
     }
 
+    enum class TableStructureMutation {
+        ADD_ROW,
+        REMOVE_ROW,
+        ADD_COL,
+        REMOVE_COL,
+        TOGGLE_HEADER
+    }
+
+    data class TableMutationResult(
+        val updatedTable: PageObject.TableObject,
+        val affectedBounds: DocRect,
+        val action: CanvasAction? = null
+    )
+
+    /**
+     * Resizes column [dividerIndex] (when [isColumnDivider] is true) or row [dividerIndex]
+     * to [newCellSizePt], shifts ink in subsequent columns/rows cleanly, and commits everything in
+     * one atomic Undo/Redo step.
+     */
+    fun resizeTableDivider(
+        tableId: String,
+        isColumnDivider: Boolean,
+        dividerIndex: Int,
+        newCellSizePt: Float
+    ): TableMutationResult? {
+        val snapshot = synchronized(stateLock) {
+            val table = objectsById[tableId] as? PageObject.TableObject ?: return null
+            val candidateStrokes = strokesById.values.filter {
+                it.attachedObjectId == table.id || it.bounds.intersects(table.bounds)
+            }
+            table to candidateStrokes
+        }
+        val table = snapshot.first
+        val candidateStrokes = snapshot.second
+
+        val (updatedTable, deltaPt, boundaryCutPt) = if (isColumnDivider) {
+            val idx = dividerIndex.coerceIn(0, table.columns - 1)
+            val xs = table.colBoundaryXPts()
+            val (next, dx) = table.withColWidth(idx, newCellSizePt)
+            Triple(next, dx, xs[idx + 1] - 1.5f)
+        } else {
+            val idx = dividerIndex.coerceIn(0, table.rows - 1)
+            val ys = table.rowBoundaryYPts()
+            val (next, dy) = table.withRowHeight(idx, newCellSizePt)
+            Triple(next, dy, ys[idx + 1] - 1.5f)
+        }
+        if (abs(deltaPt) < 0.25f) return TableMutationResult(table, table.bounds)
+
+        val shiftAffine = if (isColumnDivider) {
+            AffineTransform2D.translation(deltaPt, 0f)
+        } else {
+            AffineTransform2D.translation(0f, deltaPt)
+        }
+        val toShift = candidateStrokes.filter { stroke ->
+            if (isColumnDivider) stroke.bounds.centerXPt >= boundaryCutPt
+            else stroke.bounds.centerYPt >= boundaryCutPt
+        }
+        val shiftedAfter = if (toShift.isNotEmpty()) {
+            buildTransformedStrokeEntries(toShift, shiftAffine)
+        } else {
+            emptyList()
+        }
+
+        synchronized(stateLock) {
+            val liveTable = objectsById[table.id] as? PageObject.TableObject ?: return null
+            objectsById[updatedTable.id] = updatedTable
+            val actions = ArrayList<CanvasAction>(2)
+            actions.add(CanvasAction.UpdatedObject(beforeObject = liveTable, afterObject = updatedTable))
+            if (shiftedAfter.size == toShift.size && shiftedAfter.isNotEmpty()) {
+                val liveBefore = toShift.mapNotNull { strokesById[it.id] }
+                if (liveBefore.size == shiftedAfter.size) {
+                    removeStrokesByIdLocked(liveBefore.map { it.id })
+                    insertStrokesLocked(shiftedAfter)
+                    for (item in shiftedAfter) {
+                        shapeMetaById[item.id]?.let { shapeMetaById[item.id] = it.transform(shiftAffine) }
+                    }
+                    actions.add(
+                        CanvasAction.TransformedStrokes(
+                            strokeIds = shiftedAfter.map { it.id },
+                            beforeStrokes = liveBefore,
+                            afterStrokes = shiftedAfter,
+                            transform = shiftAffine
+                        )
+                    )
+                }
+            }
+            val undoAction = if (actions.size == 1) {
+                actions.first()
+            } else {
+                CanvasAction.CompositeAction(actions, "Táblázat átméretezés")
+            }
+            pushUndoActionLocked(undoAction)
+            val dirty = mergeBounds(listOf(liveTable.bounds, updatedTable.bounds)) ?: updatedTable.bounds
+            return TableMutationResult(updatedTable = updatedTable, affectedBounds = dirty, action = undoAction)
+        }
+    }
+
+    /**
+     * Adds or removes a trailing row/column or toggles the header row of [tableId], removing any
+     * strokes belonging exclusively to a dropped row/column inside one atomic Undo/Redo step.
+     */
+    fun mutateTableStructure(
+        tableId: String,
+        mutation: TableStructureMutation
+    ): TableMutationResult? = synchronized(stateLock) {
+        val liveTable = objectsById[tableId] as? PageObject.TableObject ?: return null
+        val droppedRegion: DocRect? = when (mutation) {
+            TableStructureMutation.REMOVE_ROW -> if (liveTable.rows > PageObject.TableObject.MIN_ROWS) {
+                val ys = liveTable.rowBoundaryYPts()
+                DocRect(liveTable.bounds.leftPt - 2f, ys[liveTable.rows - 1] - 1f, liveTable.bounds.rightPt + 2f, ys[liveTable.rows] + 2f)
+            } else null
+            TableStructureMutation.REMOVE_COL -> if (liveTable.columns > PageObject.TableObject.MIN_COLS) {
+                val xs = liveTable.colBoundaryXPts()
+                DocRect(xs[liveTable.columns - 1] - 1f, liveTable.bounds.topPt - 2f, xs[liveTable.columns] + 2f, liveTable.bounds.bottomPt + 2f)
+            } else null
+            else -> null
+        }
+
+        val updatedTable: PageObject.TableObject = when (mutation) {
+            TableStructureMutation.ADD_ROW -> liveTable.withAppendedRow() ?: return null
+            TableStructureMutation.REMOVE_ROW -> liveTable.withRemovedLastRow() ?: return null
+            TableStructureMutation.ADD_COL -> liveTable.withAppendedColumn() ?: return null
+            TableStructureMutation.REMOVE_COL -> liveTable.withRemovedLastColumn() ?: return null
+            TableStructureMutation.TOGGLE_HEADER -> liveTable.copy(hasHeaderRow = !liveTable.hasHeaderRow)
+        }
+
+        val actions = ArrayList<CanvasAction>(2)
+        objectsById[updatedTable.id] = updatedTable
+        actions.add(CanvasAction.UpdatedObject(beforeObject = liveTable, afterObject = updatedTable))
+
+        if (droppedRegion != null) {
+            val droppedStrokes = strokesById.values.filter { s ->
+                (s.attachedObjectId == liveTable.id || s.bounds.intersects(liveTable.bounds)) &&
+                    s.bounds.centerXPt in droppedRegion.leftPt..droppedRegion.rightPt &&
+                    s.bounds.centerYPt in droppedRegion.topPt..droppedRegion.bottomPt
+            }
+            if (droppedStrokes.isNotEmpty()) {
+                removeStrokesByIdLocked(droppedStrokes.map { it.id })
+                actions.add(CanvasAction.RemovedStrokes(droppedStrokes))
+            }
+        }
+
+        val undoAction = if (actions.size == 1) {
+            actions.first()
+        } else {
+            CanvasAction.CompositeAction(actions, "Táblázat módosítása")
+        }
+        pushUndoActionLocked(undoAction)
+        val dirty = mergeBounds(listOf(liveTable.bounds, updatedTable.bounds)) ?: updatedTable.bounds
+        TableMutationResult(updatedTable = updatedTable, affectedBounds = dirty, action = undoAction)
+    }
+
     /**
      * Updates the color of [strokeIds] via `Brush.copyWithColorIntArgb` and records a
      * [CanvasAction.RecoloredStrokes] delta.

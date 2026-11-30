@@ -249,13 +249,18 @@ import hu.bdev.stylusnote.ui.canvas.LeftPagePullTab
 import hu.bdev.stylusnote.ui.canvas.LiveObjectInteractionController
 import hu.bdev.stylusnote.ui.canvas.MultiPageSessionManager
 import hu.bdev.stylusnote.ui.canvas.NotebookPageRuntime
+import hu.bdev.stylusnote.ui.canvas.NotebookPageUtilityOverlays
+import hu.bdev.stylusnote.ui.canvas.NotebookUtilityUiState
 import hu.bdev.stylusnote.ui.canvas.PageObjectsOverlayLayer
 import hu.bdev.stylusnote.ui.canvas.PageThumbnailRenderer
 import hu.bdev.stylusnote.ui.canvas.PageThumbnailSourceSnapshot
 import hu.bdev.stylusnote.ui.canvas.PendingTableDraft
 import hu.bdev.stylusnote.ui.canvas.PendingTableDraftOverlay
 import hu.bdev.stylusnote.ui.canvas.StylusDrawingSurface
+import hu.bdev.stylusnote.ui.canvas.UtilityTargetPageContext
 import hu.bdev.stylusnote.ui.canvas.computeStrokeDocBounds
+import hu.bdev.stylusnote.ui.canvas.generateOrRefreshNotebookTocPage
+import hu.bdev.stylusnote.ui.canvas.insertInkCalloutOnPage
 import hu.bdev.stylusnote.ui.canvas.resolveNextActivePageAfterDelete
 import hu.bdev.stylusnote.ui.theme.StylusIcons
 import hu.bdev.stylusnote.ui.components.AiCopilotScope
@@ -834,20 +839,24 @@ fun BookshelfScreen(
                     .padding(horizontal = 24.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Column(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = if (searchQuery.isBlank()) activeSectionTitle else "Keresési találatok",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("bookshelf_section_title")
                         )
                         val countLabel = when {
                             sidebarSelection == ShelfSidebarSelection.Bookmarks && searchQuery.isBlank() ->
@@ -865,6 +874,7 @@ fun BookshelfScreen(
                     }
 
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -2795,7 +2805,13 @@ fun NotebookWorkspaceScreen(
                 onSelectPageTarget = onSelectPageTarget,
                 onBackToShelf = onExitToBookshelf,
                 isCodeBlockPlaceMode = isCodeBlockPlaceMode,
-                onToggleCodeBlockPlaceMode = { isCodeBlockPlaceMode = !isCodeBlockPlaceMode },
+                onToggleCodeBlockPlaceMode = {
+                    val next = !isCodeBlockPlaceMode
+                    isCodeBlockPlaceMode = next
+                    if (next) {
+                        workspaceBannerHu = "Koppints vagy húzz egy zónát a kódblokk lehelyezéséhez."
+                    }
+                },
                 onToggleHighlighterAutoSize = ::toggleHighlighterAutoSize,
                 onToggleTopToolbarAutoHide = { enabled ->
                     workspaceScope.launch { toolDockPrefsStore.saveTopToolbarAutoHide(enabled) }
@@ -3198,6 +3214,7 @@ private fun NotebookPagePane(
     var revealedClozeTapeIds by remember(target.notebookId) { mutableStateOf<Set<String>>(emptySet()) }
     var editingCodeBlockState by remember(sessionKey) { mutableStateOf<Pair<String, PageObject.CodeBlockObject>?>(null) }
     var editingLatexState by remember(sessionKey) { mutableStateOf<Pair<String, PageObject.LatexObject>?>(null) }
+    val utilityState = remember(sessionKey) { NotebookUtilityUiState() }
     var isTopToolbarExpanded by remember(target.notebookId) { mutableStateOf(true) }
     var topToolbarInteractionTick by remember(target.notebookId) { mutableLongStateOf(0L) }
     var isStylusHoveringTopLeft by remember(sessionKey) { mutableStateOf(false) }
@@ -4715,6 +4732,7 @@ private fun NotebookPagePane(
                         codeText = ""
                     )
                     binding.canvasStateHolder.addPageObject(block)
+                    binding.dryInkRasterCache.invalidateDocRect(block.bounds)
                     coroutineScope.launch { binding.strokeJournal.appendAddObject(block) }
                     pageThumbnailRenderer.invalidatePage(binding.pageId)
                     dirtyContinuousPageIds.add(binding.pageId)
@@ -4899,6 +4917,8 @@ private fun NotebookPagePane(
                     copilotNoticeBannerHu = "Kijelölés vágólapra másolva — görgess másik oldalra és koppints a Beillesztésre."
                 }
             },
+            onHoverPeekCursorChanged = { utilityState.hoverCursorState = it },
+            rulerStateProvider = { utilityState.rulerState },
             externalDrawVersionTick = externalDrawTick,
             modifier = Modifier.fillMaxSize()
         )
@@ -4970,7 +4990,8 @@ private fun NotebookPagePane(
                         },
                         onPlotLatexFunction = { latex ->
                             plotFunctionFromLatexObject(slotBinding, latex)
-                        }
+                        },
+                        onNavigateToTocPage = { nextId -> switchToPage(nextId) }
                     )
                 }
             }
@@ -5021,7 +5042,8 @@ private fun NotebookPagePane(
                     },
                     onPlotLatexFunction = { latex ->
                         plotFunctionFromLatexObject(singleBinding, latex)
-                    }
+                    },
+                    onNavigateToTocPage = { nextId -> switchToPage(nextId) }
                 )
             }
         }
@@ -5330,6 +5352,46 @@ private fun NotebookPagePane(
             onOpenTablePicker = { showTablePicker = true },
             onInsertImage = { insertImageLauncher.launch("image/*") },
             onToggleCodeBlockPlaceMode = onToggleCodeBlockPlaceMode,
+            isRulerVisible = utilityState.rulerState.isVisible,
+            onToggleRuler = { utilityState.toggleRulerCentered(viewportSize) },
+            onInsertCallout = {
+                val binding = resolveViewportTargetBinding()
+                if (binding != null && !binding.isReadOnly) {
+                    val centerWs = viewportCenterWorkspacePoint()
+                    val anchorLocal = DocPoint(centerWs.xPt - binding.originXPt, centerWs.yPt - binding.originYPt)
+                    val newId = insertInkCalloutOnPage(
+                        binding = UtilityTargetPageContext(
+                            pageId = binding.pageId,
+                            originXPt = binding.originXPt,
+                            originYPt = binding.originYPt,
+                            canvasStateHolder = binding.canvasStateHolder,
+                            strokeJournal = binding.strokeJournal,
+                            dryInkRasterCache = binding.dryInkRasterCache,
+                            oledStrokeCache = binding.oledStrokeCache,
+                            isReadOnly = binding.isReadOnly
+                        ),
+                        anchorLocalPt = anchorLocal,
+                        badgeColorArgb = brushConfig.effectiveColorArgb(),
+                        coroutineScope = coroutineScope,
+                        onMutated = { mutPageId ->
+                            pageThumbnailRenderer.invalidatePage(mutPageId)
+                            dirtyContinuousPageIds.add(mutPageId)
+                            externalDrawTick++
+                            historyRevisionTick++
+                            viewportTransformTick++
+                        }
+                    )
+                    if (newId != null) {
+                        utilityState.activeCalloutId = newId
+                    }
+                }
+            },
+            isScratchpadTabVisible = dockPrefs.scratchpadTabVisible,
+            onToggleScratchpadTabVisible = {
+                coroutineScope.launch {
+                    toolDockPrefsStore.saveScratchpadTabVisible(!dockPrefs.scratchpadTabVisible)
+                }
+            },
             onUndo = { applyHistoryTransition(isUndo = true) },
             onRedo = { applyHistoryTransition(isUndo = false) },
             onFitPage = { fitPageToViewportNow() },
@@ -5388,6 +5450,10 @@ private fun NotebookPagePane(
             onToggleCellAutoFit = { enabled ->
                 coroutineScope.launch { toolDockPrefsStore.saveCellAutoFitEnabled(enabled) }
             },
+            hoverPeekEnabled = dockPrefs.hoverPeekEnabled,
+            onToggleHoverPeek = { enabled ->
+                coroutineScope.launch { toolDockPrefsStore.saveHoverPeekEnabled(enabled) }
+            },
             onUpdateBrushConfig = onUpdateBrushConfig,
             onUpdateShapeDefaults = onUpdateShapeDefaults,
             onLastTableConfigChange = { lastTableConfig = it },
@@ -5410,6 +5476,72 @@ private fun NotebookPagePane(
             onDismissShapePicker = { showShapePicker = false },
             onDismissTablePicker = { showTablePicker = false },
             onDismissPieMenu = { showPieMenu = false }
+        )
+
+        NotebookPageUtilityOverlays(
+            utilityState = utilityState,
+            selectedObjectId = selectedObjectId,
+            selectedObjectPageId = selectedObjectPageId,
+            activePageId = target.pageId,
+            continuousLayout = continuousLayout,
+            transformMatrix = transformMatrix,
+            viewportSize = viewportSize,
+            isOledMode = palette.isOledDeepBlack,
+            hoverPeekEnabled = dockPrefs.hoverPeekEnabled,
+            isScratchpadTabVisible = dockPrefs.scratchpadTabVisible,
+            rightTabYFraction = dockPrefs.rightTabYFraction,
+            onUpdateRightTabYFraction = { frac ->
+                coroutineScope.launch { toolDockPrefsStore.saveRightTabYFraction(frac) }
+            },
+            revealedClozeTapeIds = revealedClozeTapeIds,
+            viewportTransformTick = viewportTransformTick,
+            historyRevisionTick = historyRevisionTick,
+            coroutineScope = coroutineScope,
+            resolveBindingForPage = { reqPageId ->
+                resolveBindingForPage(reqPageId)?.let { b ->
+                    UtilityTargetPageContext(
+                        pageId = b.pageId,
+                        originXPt = b.originXPt,
+                        originYPt = b.originYPt,
+                        canvasStateHolder = b.canvasStateHolder,
+                        strokeJournal = b.strokeJournal,
+                        dryInkRasterCache = b.dryInkRasterCache,
+                        oledStrokeCache = b.oledStrokeCache,
+                        isReadOnly = b.isReadOnly
+                    )
+                }
+            },
+            resolveViewportTargetBinding = {
+                resolveViewportTargetBinding()?.let { b ->
+                    UtilityTargetPageContext(
+                        pageId = b.pageId,
+                        originXPt = b.originXPt,
+                        originYPt = b.originYPt,
+                        canvasStateHolder = b.canvasStateHolder,
+                        strokeJournal = b.strokeJournal,
+                        dryInkRasterCache = b.dryInkRasterCache,
+                        oledStrokeCache = b.oledStrokeCache,
+                        isReadOnly = b.isReadOnly
+                    )
+                }
+            },
+            viewportCenterLocalPoint = { b ->
+                val centerWs = viewportCenterWorkspacePoint()
+                DocPoint(centerWs.xPt - b.originXPt, centerWs.yPt - b.originYPt)
+            },
+            onSelectObject = { pId, oId ->
+                selectedObjectPageId = pId
+                selectedObjectId = oId
+            },
+            onMarkPageMutated = { mutPageId ->
+                pageThumbnailRenderer.invalidatePage(mutPageId)
+                dirtyContinuousPageIds.add(mutPageId)
+                externalDrawTick++
+                historyRevisionTick++
+                viewportTransformTick++
+            },
+            onNoticeBanner = { msg -> copilotNoticeBannerHu = msg },
+            modifier = Modifier.fillMaxSize()
         )
 
         NotebookPageWorkspaceDialogs(
@@ -5466,6 +5598,49 @@ private fun NotebookPagePane(
                 }
             },
             onPlotLatexFunction = ::plotFunctionFromLatexObject,
+            onGenerateToc = {
+                coroutineScope.launch {
+                    val res = generateOrRefreshNotebookTocPage(
+                        context = context,
+                        database = database,
+                        notebookId = target.notebookId,
+                        paperConfig = paperConfig,
+                        continuousSessionManager = continuousSessionManager,
+                        singlePageBindingProvider = {
+                            resolveBindingForPage(target.pageId)?.let { b ->
+                                UtilityTargetPageContext(
+                                    pageId = b.pageId,
+                                    originXPt = b.originXPt,
+                                    originYPt = b.originYPt,
+                                    canvasStateHolder = b.canvasStateHolder,
+                                    strokeJournal = b.strokeJournal,
+                                    dryInkRasterCache = b.dryInkRasterCache,
+                                    oledStrokeCache = b.oledStrokeCache,
+                                    isReadOnly = b.isReadOnly
+                                )
+                            }
+                        },
+                        resolveLoadedHolder = { pageId ->
+                            val b = resolveBindingForPage(pageId)
+                            b?.let { it.canvasStateHolder to it.strokeJournal }
+                        },
+                        activeBrushConfig = latestBrushConfig
+                    )
+                    if (res != null) {
+                        pageThumbnailRenderer.invalidatePage(res.tocPageId)
+                        dirtyContinuousPageIds.add(res.tocPageId)
+                        externalDrawTick++
+                        historyRevisionTick++
+                        viewportTransformTick++
+                        if (continuousSessionManager != null) {
+                            pendingScrollAfterLayoutPageId = res.tocPageId
+                        } else {
+                            switchToPage(res.tocPageId)
+                        }
+                        onShowWorkspaceBanner("Tartalomjegyzék frissítve (${res.entryCount} bejegyzés).")
+                    }
+                }
+            },
             onShowLeftPageDrawerChange = onShowLeftPageDrawerChange,
             onPaperConfigUpdated = { updated ->
                 paperConfig = updated
@@ -5540,6 +5715,8 @@ private fun NotebookPageToolAndPieOverlays(
     onUpdatePieMenuTriggerMode: (StylusPieMenuTriggerMode) -> Unit,
     cellAutoFitEnabled: Boolean,
     onToggleCellAutoFit: (Boolean) -> Unit,
+    hoverPeekEnabled: Boolean,
+    onToggleHoverPeek: (Boolean) -> Unit,
     onUpdateBrushConfig: (BrushConfig) -> Unit,
     onUpdateShapeDefaults: (Float, Int, Boolean) -> Unit,
     onLastTableConfigChange: (TableCreationConfig) -> Unit,
@@ -5577,6 +5754,8 @@ private fun NotebookPageToolAndPieOverlays(
             onPieMenuTriggerModeChange = onUpdatePieMenuTriggerMode,
             cellAutoFitEnabled = cellAutoFitEnabled,
             onToggleCellAutoFit = onToggleCellAutoFit,
+            hoverPeekEnabled = hoverPeekEnabled,
+            onToggleHoverPeek = onToggleHoverPeek,
             onConfigChange = onUpdateBrushConfig,
             onSavePresetSlot = { slot, cfg ->
                 coroutineScope.launch { presetStore.savePreset(slot, cfg) }
@@ -5769,6 +5948,7 @@ private fun NotebookPageWorkspaceDialogs(
     deletePageSafely: (String) -> Unit,
     onExecuteAiFormatting: suspend (AiCopilotScope, AiFormattingMode) -> Result<String>,
     onPlotLatexFunction: (ActivePageBinding, PageObject.LatexObject) -> Unit,
+    onGenerateToc: (() -> Unit)? = null,
     onShowLeftPageDrawerChange: (Boolean) -> Unit,
     onPaperConfigUpdated: (PagePaperConfig) -> Unit,
     onDismissPaperSettings: () -> Unit,
@@ -5809,6 +5989,7 @@ private fun NotebookPageWorkspaceDialogs(
             },
             onDeletePage = deletePageSafely,
             thumbnailRenderer = pageThumbnailRenderer,
+            onGenerateToc = onGenerateToc,
             pageThumbnailVersionProvider = { pageId ->
                 if (pageId == latestTargetPageId) historyRevisionTick else pageThumbnailRenderer.versionFor(pageId)
             },
@@ -5929,7 +6110,8 @@ private fun BoundPageObjectsOverlay(
     onToggleRevealClozeTape: (String) -> Unit = {},
     onEditCodeBlock: (PageObject.CodeBlockObject) -> Unit = {},
     onEditLatex: (PageObject.LatexObject) -> Unit = {},
-    onPlotLatexFunction: (PageObject.LatexObject) -> Unit = {}
+    onPlotLatexFunction: (PageObject.LatexObject) -> Unit = {},
+    onNavigateToTocPage: (String) -> Unit = {}
 ) {
     PageObjectsOverlayLayer(
         pageObjects = pageObjects,
@@ -6045,6 +6227,7 @@ private fun BoundPageObjectsOverlay(
         onEditCodeBlock = onEditCodeBlock,
         onEditLatex = onEditLatex,
         onPlotLatexFunction = onPlotLatexFunction,
+        onNavigateToTocPage = onNavigateToTocPage,
         modifier = Modifier.fillMaxSize()
     )
 }
