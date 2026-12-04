@@ -64,6 +64,8 @@ class NotebookUtilityUiState {
     var activeCalloutId by mutableStateOf<String?>(null)
     var isScratchpadOpen by mutableStateOf(false)
     var scratchpadStrokes by mutableStateOf<List<PersistedStrokeRecord>>(emptyList())
+    var lastAiFormatTxId by mutableStateOf<String?>(null)
+    var lastAiFormatPendingSinglePage by mutableStateOf(false)
 
     fun toggleRulerCentered(viewportSize: IntSize) {
         if (rulerState.isVisible) {
@@ -98,21 +100,23 @@ fun insertInkCalloutOnPage(
     binding: UtilityTargetPageContext,
     anchorLocalPt: DocPoint,
     badgeColorArgb: Int,
+    badgeStyle: PageObject.CalloutBadgeStyle = PageObject.CalloutBadgeStyle.BUBBLE,
+    badgeSizePt: Float = PageObject.InkCalloutObject.DEFAULT_BADGE_SIZE_PT,
     coroutineScope: CoroutineScope,
     onMutated: (String) -> Unit
 ): String? {
     if (binding.isReadOnly) return null
-    val w = PageObject.InkCalloutObject.DEFAULT_BADGE_WIDTH_PT
-    val h = PageObject.InkCalloutObject.DEFAULT_BADGE_HEIGHT_PT
-    val left = (anchorLocalPt.xPt - w * 0.5f).coerceAtLeast(16f)
-    val top = (anchorLocalPt.yPt - h * 0.5f).coerceAtLeast(16f)
+    val clampedSize = badgeSizePt.coerceIn(18f, 34f)
+    val left = (anchorLocalPt.xPt - clampedSize * 0.5f).coerceAtLeast(16f)
+    val top = (anchorLocalPt.yPt - clampedSize * 0.5f).coerceAtLeast(16f)
     val callout = PageObject.InkCalloutObject(
         id = "callout_${UUID.randomUUID()}",
         zOrder = binding.canvasStateHolder.allocateObjectZOrder(),
-        bounds = DocRect(left, top, left + w, top + h),
+        bounds = DocRect(left, top, left + clampedSize, top + clampedSize),
         title = "Megjegyzés",
         badgeColorArgb = badgeColorArgb,
-        createdAtEpochMs = System.currentTimeMillis()
+        createdAtEpochMs = System.currentTimeMillis(),
+        badgeStyle = badgeStyle
     )
     binding.canvasStateHolder.addPageObject(callout)
     binding.dryInkRasterCache.invalidateDocRect(callout.bounds)
@@ -283,7 +287,12 @@ fun NotebookPageUtilityOverlays(
     onSelectObject: (pageId: String?, objectId: String?) -> Unit,
     onMarkPageMutated: (pageId: String) -> Unit,
     onNoticeBanner: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    liveObjectInteractionController: LiveObjectInteractionController? = null,
+    onTransferCalloutBetweenPages: ((sourcePageId: String, destPageId: String, calloutId: String, dxLocalPt: Float, dyLocalPt: Float) -> Unit)? = null,
+    defaultPenColorArgb: Int = 0xFF1E293B.toInt(),
+    defaultPenSizePt: Float = 2.0f,
+    onSwitchToLassoTool: () -> Unit = {}
 ) {
     // Track transform and history ticks so overlays stay aligned during pan/zoom/undo.
     viewportTransformTick
@@ -339,57 +348,164 @@ fun NotebookPageUtilityOverlays(
                     }
                 },
                 onDismiss = { onSelectObject(null, null) },
+                onSwitchToMoveMode = { tableId ->
+                    val attachedIds = tableBinding.canvasStateHolder.strokeIdsInsideOrAttachedToObject(tableId)
+                    onSelectObject(null, null)
+                    onSwitchToLassoTool()
+                    liveObjectInteractionController?.requestLassoSelection(
+                        pageId = tableBinding.pageId,
+                        strokeIds = attachedIds,
+                        objectIds = setOf(tableId)
+                    )
+                },
                 modifier = modifier
             )
         }
     }
 
-    // 2. Collapsible InkCallout badge tap targets + active floating callout editor
-    val calloutBinding = resolveViewportTargetBinding()
-    if (calloutBinding != null) {
-        val pageCallouts = calloutBinding.canvasStateHolder.allPageObjects()
-            .filterIsInstance<PageObject.InkCalloutObject>()
-        if (pageCallouts.isNotEmpty() || utilityState.activeCalloutId != null) {
-            InkCalloutOverlay(
-                callouts = pageCallouts,
-                activeCalloutId = utilityState.activeCalloutId,
-                pageOriginXPt = calloutBinding.originXPt,
-                pageOriginYPt = calloutBinding.originYPt,
-                transformMatrix = transformMatrix,
-                containerSizePx = viewportSize,
-                isOledMode = isOledMode,
-                onOpenCallout = { id -> utilityState.activeCalloutId = id },
-                onCommitCallout = { before, after ->
-                    if (!calloutBinding.isReadOnly) {
-                        val res = calloutBinding.canvasStateHolder.commitObjectInteractionWithAttachedStrokes(
-                            beforeObject = before,
+    // 2. Collapsible InkCallout badge tap/drag targets across all loaded pages + floating callout editor
+    val singleFallbackBinding = if (continuousLayout == null) resolveViewportTargetBinding() else null
+    val allCalloutItems = buildList {
+        if (continuousLayout != null) {
+            for (slot in continuousLayout.slots) {
+                val b = resolveBindingForPage(slot.pageId) ?: continue
+                for (obj in b.canvasStateHolder.allPageObjects()) {
+                    if (obj is PageObject.InkCalloutObject) {
+                        add(CalloutOverlayItem(b.pageId, b.originXPt, b.originYPt, obj))
+                    }
+                }
+            }
+        } else if (singleFallbackBinding != null) {
+            for (obj in singleFallbackBinding.canvasStateHolder.allPageObjects()) {
+                if (obj is PageObject.InkCalloutObject) {
+                    add(
+                        CalloutOverlayItem(
+                            singleFallbackBinding.pageId,
+                            singleFallbackBinding.originXPt,
+                            singleFallbackBinding.originYPt,
+                            obj
+                        )
+                    )
+                }
+            }
+        }
+    }
+    if (allCalloutItems.isNotEmpty() || utilityState.activeCalloutId != null) {
+        InkCalloutOverlay(
+            callouts = emptyList(),
+            calloutItems = allCalloutItems,
+            activeCalloutId = utilityState.activeCalloutId,
+            pageOriginXPt = singleFallbackBinding?.originXPt ?: 0f,
+            pageOriginYPt = singleFallbackBinding?.originYPt ?: 0f,
+            transformMatrix = transformMatrix,
+            containerSizePx = viewportSize,
+            isOledMode = isOledMode,
+            onOpenCallout = { id -> utilityState.activeCalloutId = id },
+            onDraggingCalloutChanged = { draggingId ->
+                liveObjectInteractionController?.setHiddenUnderInkObject(draggingId)
+            },
+            onMoveCallout = { sourcePageId, callout, dxPt, dyPt ->
+                val srcBinding = resolveBindingForPage(sourcePageId) ?: resolveViewportTargetBinding()
+                if (srcBinding != null && !srcBinding.isReadOnly) {
+                    val destSlot = if (continuousLayout != null) {
+                        val droppedCenterWsX = srcBinding.originXPt + callout.bounds.centerXPt + dxPt
+                        val droppedCenterWsY = srcBinding.originYPt + callout.bounds.centerYPt + dyPt
+                        continuousLayout.findSlotAtWorkspacePoint(droppedCenterWsX, droppedCenterWsY, maxSnapDistancePt = 120f)
+                            ?: continuousLayout.findNearestSlotForViewportCenter(droppedCenterWsY)
+                    } else {
+                        null
+                    }
+                    if (destSlot != null && destSlot.pageId != srcBinding.pageId && onTransferCalloutBetweenPages != null) {
+                        val destOffsetXPt = srcBinding.originXPt + dxPt - destSlot.leftPt
+                        val destOffsetYPt = srcBinding.originYPt + dyPt - destSlot.topPt
+                        onTransferCalloutBetweenPages(
+                            srcBinding.pageId,
+                            destSlot.pageId,
+                            callout.id,
+                            destOffsetXPt,
+                            destOffsetYPt
+                        )
+                    } else {
+                        val nextBounds = DocRect(
+                            leftPt = callout.bounds.leftPt + dxPt,
+                            topPt = callout.bounds.topPt + dyPt,
+                            rightPt = callout.bounds.rightPt + dxPt,
+                            bottomPt = callout.bounds.bottomPt + dyPt
+                        )
+                        val after = callout.copy(bounds = nextBounds)
+                        val res = srcBinding.canvasStateHolder.commitObjectInteractionWithAttachedStrokes(
+                            beforeObject = callout,
                             afterObject = after,
                             attachedTransform = AffineTransform2D.IDENTITY
                         )
                         if (res.action != null) {
                             coroutineScope.launch {
-                                calloutBinding.strokeJournal.onCanvasActionApplied(res.action)
+                                srcBinding.strokeJournal.onCanvasActionApplied(res.action)
                             }
                         }
-                        calloutBinding.dryInkRasterCache.invalidateDocRect(before.bounds)
-                        calloutBinding.dryInkRasterCache.invalidateDocRect(after.bounds)
-                        onMarkPageMutated(calloutBinding.pageId)
+                        srcBinding.dryInkRasterCache.invalidateDocRect(callout.bounds)
+                        srcBinding.dryInkRasterCache.invalidateDocRect(after.bounds)
+                        onMarkPageMutated(srcBinding.pageId)
                     }
-                },
-                onDeleteCallout = { id ->
-                    if (!calloutBinding.isReadOnly) {
-                        val delRes = calloutBinding.canvasStateHolder.removePageObjectWithAttachedStrokes(id)
-                        delRes.action?.let { act ->
-                            coroutineScope.launch { calloutBinding.strokeJournal.onCanvasActionApplied(act) }
-                        }
-                        delRes.affectedBounds?.let { calloutBinding.dryInkRasterCache.invalidateDocRect(it) }
-                        onMarkPageMutated(calloutBinding.pageId)
+                }
+            },
+            onCommitCallout = { before, after ->
+                val b = resolveViewportTargetBinding()
+                if (b != null && !b.isReadOnly) {
+                    val res = b.canvasStateHolder.commitObjectInteractionWithAttachedStrokes(
+                        beforeObject = before,
+                        afterObject = after,
+                        attachedTransform = AffineTransform2D.IDENTITY
+                    )
+                    if (res.action != null) {
+                        coroutineScope.launch { b.strokeJournal.onCanvasActionApplied(res.action) }
                     }
-                },
-                onDismissEditor = { utilityState.activeCalloutId = null },
-                modifier = modifier
-            )
-        }
+                    b.dryInkRasterCache.invalidateDocRect(before.bounds)
+                    b.dryInkRasterCache.invalidateDocRect(after.bounds)
+                    onMarkPageMutated(b.pageId)
+                }
+            },
+            onCommitCalloutInPage = { pageId, before, after ->
+                val b = resolveBindingForPage(pageId)
+                if (b != null && !b.isReadOnly) {
+                    val res = b.canvasStateHolder.commitObjectInteractionWithAttachedStrokes(
+                        beforeObject = before,
+                        afterObject = after,
+                        attachedTransform = AffineTransform2D.IDENTITY
+                    )
+                    if (res.action != null) {
+                        coroutineScope.launch { b.strokeJournal.onCanvasActionApplied(res.action) }
+                    }
+                    b.dryInkRasterCache.invalidateDocRect(before.bounds)
+                    b.dryInkRasterCache.invalidateDocRect(after.bounds)
+                    onMarkPageMutated(b.pageId)
+                }
+            },
+            onDeleteCallout = { id ->
+                val b = resolveViewportTargetBinding()
+                if (b != null && !b.isReadOnly) {
+                    val delRes = b.canvasStateHolder.removePageObjectWithAttachedStrokes(id)
+                    delRes.action?.let { act ->
+                        coroutineScope.launch { b.strokeJournal.onCanvasActionApplied(act) }
+                    }
+                    delRes.affectedBounds?.let { b.dryInkRasterCache.invalidateDocRect(it) }
+                    onMarkPageMutated(b.pageId)
+                }
+            },
+            onDeleteCalloutInPage = { pageId, id ->
+                val b = resolveBindingForPage(pageId)
+                if (b != null && !b.isReadOnly) {
+                    val delRes = b.canvasStateHolder.removePageObjectWithAttachedStrokes(id)
+                    delRes.action?.let { act ->
+                        coroutineScope.launch { b.strokeJournal.onCanvasActionApplied(act) }
+                    }
+                    delRes.affectedBounds?.let { b.dryInkRasterCache.invalidateDocRect(it) }
+                    onMarkPageMutated(b.pageId)
+                }
+            },
+            onDismissEditor = { utilityState.activeCalloutId = null },
+            modifier = modifier
+        )
     }
 
     // 3. Focus Pen Pro Hover Peek ("Varázslencse")
@@ -458,6 +574,8 @@ fun NotebookPageUtilityOverlays(
         yFraction = rightTabYFraction,
         viewportHeightPx = viewportSize.height,
         onUpdateYFraction = onUpdateRightTabYFraction,
+        defaultPenColorArgb = defaultPenColorArgb,
+        defaultPenSizePt = defaultPenSizePt,
         onStrokesChanged = { utilityState.scratchpadStrokes = it },
         onOpenChange = { utilityState.isScratchpadOpen = it },
         onTransferToPage = { rawStrokes ->
@@ -478,12 +596,19 @@ fun NotebookPageUtilityOverlays(
                 val indexedEntries = shiftedRecords.map { rec ->
                     StrokeBinarySerializer.toIndexedDryStroke(rec).first
                 }
+                val transferredIds = indexedEntries.map { it.id }.toSet()
                 targetBinding.canvasStateHolder.addCommittedStrokes(indexedEntries)
                 shiftedRecords.forEach { targetBinding.dryInkRasterCache.invalidateDocRect(it.bounds) }
                 coroutineScope.launch { targetBinding.strokeJournal.appendAddStrokes(shiftedRecords) }
                 utilityState.scratchpadStrokes = emptyList()
                 onMarkPageMutated(targetBinding.pageId)
-                onNoticeBanner("Piszkozat átemelve a lapra (${shiftedRecords.size} vonás).")
+                onSwitchToLassoTool()
+                liveObjectInteractionController?.requestLassoSelection(
+                    pageId = targetBinding.pageId,
+                    strokeIds = transferredIds,
+                    objectIds = emptySet()
+                )
+                onNoticeBanner("Piszkozat átemelve kijelölésként — pozicionáld vagy méretezd át.")
             }
         },
         modifier = modifier

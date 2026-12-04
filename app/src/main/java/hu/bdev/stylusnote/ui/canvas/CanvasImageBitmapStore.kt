@@ -33,6 +33,13 @@ data class LiveObjectInteractionPreview(
     val attachedAffine: AffineTransform2D
 )
 
+data class ProgrammaticLassoRequest(
+    val pageId: String?,
+    val strokeIds: Set<String>,
+    val objectIds: Set<String> = emptySet(),
+    val version: Long
+)
+
 /**
  * Lightweight 144 Hz bridge allowing [PageObjectsOverlayLayer] drag/resize/rotate gestures to
  * notify [StylusDrawingSurface]'s `DryCanvasView` immediately without rebuilding Compose or
@@ -42,6 +49,13 @@ class LiveObjectInteractionController {
     @Volatile
     var activePreview: LiveObjectInteractionPreview? = null
         private set
+
+    @Volatile
+    var hiddenUnderInkObjectId: String? = null
+        private set
+
+    @Volatile
+    private var pendingLassoRequest: ProgrammaticLassoRequest? = null
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
@@ -53,8 +67,38 @@ class LiveObjectInteractionController {
         listeners.remove(listener)
     }
 
+    fun setHiddenUnderInkObject(objectId: String?) {
+        if (hiddenUnderInkObjectId == objectId) return
+        hiddenUnderInkObjectId = objectId
+        notifyListeners()
+    }
+
+    fun requestLassoSelection(
+        pageId: String?,
+        strokeIds: Set<String>,
+        objectIds: Set<String> = emptySet()
+    ) {
+        pendingLassoRequest = ProgrammaticLassoRequest(
+            pageId = pageId,
+            strokeIds = strokeIds,
+            objectIds = objectIds,
+            version = System.nanoTime()
+        )
+        notifyListeners()
+    }
+
+    fun consumePendingLassoRequest(): ProgrammaticLassoRequest? {
+        val req = pendingLassoRequest ?: return null
+        pendingLassoRequest = null
+        return req
+    }
+
     fun updatePreview(preview: LiveObjectInteractionPreview?) {
         activePreview = preview
+        notifyListeners()
+    }
+
+    private fun notifyListeners() {
         for (i in 0 until listeners.size) {
             listeners[i].invoke()
         }

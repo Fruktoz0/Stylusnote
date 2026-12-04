@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.TableRows
 import androidx.compose.material3.ButtonDefaults
@@ -77,7 +78,8 @@ fun SelectedTableFormattingOverlay(
     onMutateStructure: (tableId: String, mutation: CanvasStateHolder.TableStructureMutation) -> Unit,
     onDeleteTable: (tableId: String) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSwitchToMoveMode: ((tableId: String) -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val xsPt = remember(table) { table.colBoundaryXPts() }
@@ -321,6 +323,17 @@ fun SelectedTableFormattingOverlay(
                     Icon(Icons.Filled.TableRows, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(3.dp))
                     Text(if (table.hasHeaderRow) "Fejléc ✓" else "Fejléc", style = MaterialTheme.typography.labelMedium)
+                }
+                if (onSwitchToMoveMode != null) {
+                    FilledTonalButton(
+                        onClick = { onSwitchToMoveMode(table.id) },
+                        contentPadding = pillBtnPadding,
+                        modifier = Modifier.testTag("table_move_mode_button")
+                    ) {
+                        Icon(Icons.Filled.OpenWith, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Mozgatás", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 FilledTonalButton(
                     onClick = { onDeleteTable(table.id) },

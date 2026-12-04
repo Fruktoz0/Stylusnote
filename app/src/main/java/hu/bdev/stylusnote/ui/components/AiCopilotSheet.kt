@@ -1,5 +1,6 @@
 package hu.bdev.stylusnote.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,15 +20,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +50,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -275,8 +278,8 @@ enum class AiFormattingMode(
     val descriptionHu: String
 ) {
     FULL_HANDWRITING_AND_FIGURES(
-        titleHu = "1. Teljes tartalom formázása (kézírásos szöveg + ábrák + képletek)",
-        descriptionHu = "A kijelölt hatókörben gépelt, emberi íráshoz hasonló stílusra alakítja a szöveget, és szépen formázza a vonalakat, ábrákat és képleteket."
+        titleHu = "1. Teljes tartalom formázása (szövegstruktúra + ábrák + képletek)",
+        descriptionHu = "Az oldalt egészben értelmezve tiszta, modern nyomtatott szövegstruktúrává (címsorok, listák, bekezdések, → nyilak) rendezi a kézírást, és kisimítja az ábrákat és képleteket."
     ),
     SHAPES_AND_FORMULAS_ONLY(
         titleHu = "2. Csak alakzatok és képletek formázása",
@@ -285,9 +288,9 @@ enum class AiFormattingMode(
 }
 
 /**
- * Focused StarNote AI Formatting modal preserving Privacy/BYOK Settings, scope selection
- * (current page vs entire workbook), and the 2 formatting modes with ESC & backdrop dismissal
- * (Rule 11).
+ * Focused StarNote AI Formatting modal preserving Privacy/BYOK Settings, high-contrast scope
+ * selection, full-batch Undo of the previous AI formatting run, and the 2 formatting modes with
+ * ESC & backdrop dismissal (Rule 11).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -298,7 +301,9 @@ fun AiCopilotSheet(
     consentState: AiConsentState,
     onOpenConsentSettings: () -> Unit,
     onFormatWithAi: suspend (scope: AiCopilotScope, mode: AiFormattingMode) -> Result<String>,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    canUndoLastAiFormat: Boolean = false,
+    onUndoLastAiFormat: (suspend () -> Result<String>)? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
     var selectedScope by remember { mutableStateOf(AiCopilotScope.CURRENT_PAGE) }
@@ -450,34 +455,122 @@ fun AiCopilotSheet(
                         }
                     }
 
-                    // Scope Selector
+                    // High-contrast Segmented Scope Selector (matching canvas/shelf selection pills)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Érintett hatókör",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Medium
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            AiCopilotScope.entries.forEach { scopeOption ->
-                                val selected = selectedScope == scopeOption
-                                FilterChip(
-                                    selected = selected,
-                                    enabled = !isRunning,
-                                    onClick = { selectedScope = scopeOption },
-                                    label = {
-                                        val suffix = if (scopeOption == AiCopilotScope.CURRENT_PAGE) {
-                                            " ($pageNumber. o.)"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AiCopilotScope.entries.forEach { scopeOption ->
+                                    val selected = selectedScope == scopeOption
+                                    val suffix = if (scopeOption == AiCopilotScope.CURRENT_PAGE) {
+                                        " ($pageNumber. o.)"
+                                    } else {
+                                        " (${totalPageCount.coerceAtLeast(1)} oldal)"
+                                    }
+                                    Surface(
+                                        onClick = { if (!isRunning) selectedScope = scopeOption },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
                                         } else {
-                                            " (${totalPageCount.coerceAtLeast(1)} oldal)"
+                                            Color.Transparent
+                                        },
+                                        border = BorderStroke(
+                                            width = if (selected) 2.dp else 0.dp,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                Color.Transparent
+                                            }
+                                        ),
+                                        shadowElevation = if (selected) 2.dp else 0.dp,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("ai_scope_${scopeOption.name}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                            }
+                                            Text(
+                                                text = scopeOption.labelHu + suffix,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1
+                                            )
                                         }
-                                        Text(scopeOption.labelHu + suffix)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
+                                    }
+                                }
                             }
+                        }
+                    }
+
+                    // Full-batch Undo for the latest AI formatting run
+                    if (canUndoLastAiFormat && onUndoLastAiFormat != null) {
+                        OutlinedButton(
+                            enabled = !isRunning,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.25.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+                            onClick = {
+                                coroutineScope.launch {
+                                    isRunning = true
+                                    statusMessageHu = null
+                                    isErrorStatus = false
+                                    onUndoLastAiFormat.invoke()
+                                        .onSuccess { msg ->
+                                            statusMessageHu = msg
+                                            isErrorStatus = false
+                                        }
+                                        .onFailure { err ->
+                                            statusMessageHu = err.message ?: "Nem sikerült visszavonni az AI formázást."
+                                            isErrorStatus = true
+                                        }
+                                    isRunning = false
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_undo_last_format_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Undo,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Utolsó AI formázás teljes visszavonása")
                         }
                     }
 

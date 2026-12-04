@@ -449,6 +449,10 @@ class CanvasStateHolder(
     val redoDepth: Int
         get() = synchronized(stateLock) { redoStack.size }
 
+    fun peekUndoIsAiFormatBatch(): Boolean = synchronized(stateLock) {
+        (undoStack.lastOrNull() as? CanvasAction.CompositeAction)?.description?.startsWith("AI formázás") == true
+    }
+
     val strokeCount: Int
         get() = synchronized(stateLock) { strokesById.size }
 
@@ -1061,6 +1065,43 @@ class CanvasStateHolder(
         applyForwardLocked(action)
         pushUndoActionLocked(action)
         snappedEntry
+    }
+
+    /**
+     * Applies an entire Vision-AI page formatting pass (removed source ink strokes, added
+     * structured text/LaTeX objects, and added snapped geometric shapes) as one atomic
+     * [CanvasAction.CompositeAction] Undo/Redo entry.
+     */
+    fun applyAiFormattingBatch(
+        removedStrokeIds: Collection<String>,
+        addedObjects: List<PageObject>,
+        addedSnappedStrokes: List<Pair<IndexedDryStroke, ShapeMeta>>
+    ): CanvasAction.CompositeAction? = synchronized(stateLock) {
+        val removed = removedStrokeIds.distinct().mapNotNull { strokesById[it] }
+        if (removed.isEmpty() && addedObjects.isEmpty() && addedSnappedStrokes.isEmpty()) {
+            return null
+        }
+        val subActions = ArrayList<CanvasAction>(2 + addedObjects.size)
+        if (removed.isNotEmpty()) {
+            subActions.add(CanvasAction.RemovedStrokes(removed))
+        }
+        for (i in 0 until addedObjects.size) {
+            subActions.add(CanvasAction.AddedObject(addedObjects[i]))
+        }
+        if (addedSnappedStrokes.isNotEmpty()) {
+            for (i in 0 until addedSnappedStrokes.size) {
+                val (entry, meta) = addedSnappedStrokes[i]
+                shapeMetaById[entry.id] = meta
+            }
+            subActions.add(CanvasAction.AddedStrokes(addedSnappedStrokes.map { it.first }))
+        }
+        val composite = CanvasAction.CompositeAction(
+            actions = subActions,
+            description = "AI formázás (${addedObjects.size + addedSnappedStrokes.size} elem)"
+        )
+        applyForwardLocked(composite)
+        pushUndoActionLocked(composite)
+        composite
     }
 
     /**

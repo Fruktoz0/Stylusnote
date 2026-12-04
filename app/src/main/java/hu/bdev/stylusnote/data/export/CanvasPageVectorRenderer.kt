@@ -243,16 +243,26 @@ object CanvasPageVectorRenderer {
 
             is PageObject.FormattedTextObject -> {
                 val displayColor = resolveDisplayColor(obj.canonicalColorArgb, isOledMode)
+                val normalizedDisplay = hu.bdev.stylusnote.core.ai.HandwritingFormatGeometry
+                    .normalizeInlineArrowsAndBullets(obj.text)
+                    .lines()
+                    .joinToString("\n") { line ->
+                        when {
+                            line.startsWith("## ") -> line.drop(3)
+                            line.startsWith("# ") -> line.drop(2)
+                            else -> line
+                        }
+                    }
                 val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = displayColor
                     textSize = obj.fontSizePt.coerceIn(10f, 72f)
-                    typeface = Typeface.create("cursive", Typeface.ITALIC)
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
                 }
                 val layoutWidthPx = (obj.bounds.widthPt - 8f).roundToInt().coerceAtLeast(32)
                 val layout = StaticLayout.Builder
-                    .obtain(obj.text, 0, obj.text.length, textPaint, layoutWidthPx)
+                    .obtain(normalizedDisplay, 0, normalizedDisplay.length, textPaint, layoutWidthPx)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                    .setLineSpacing(2f, 1.1f)
+                    .setLineSpacing(2f, 1.25f)
                     .setIncludePad(false)
                     .build()
                 canvas.save()

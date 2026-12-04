@@ -33,6 +33,9 @@ import hu.bdev.stylusnote.ui.canvas.MagneticRulerOverlay
 import hu.bdev.stylusnote.ui.canvas.PageObjectsOverlayLayer
 import hu.bdev.stylusnote.ui.canvas.ScratchpadDrawerOverlay
 import hu.bdev.stylusnote.ui.canvas.SelectedTableFormattingOverlay
+import hu.bdev.stylusnote.core.ai.AiConsentState
+import hu.bdev.stylusnote.ui.components.AiCopilotScope
+import hu.bdev.stylusnote.ui.components.AiCopilotSheet
 import hu.bdev.stylusnote.ui.components.BrushSettingsPopover
 import hu.bdev.stylusnote.ui.theme.StylusNoteTheme
 import androidx.compose.ui.test.swipeDown
@@ -88,6 +91,7 @@ class XviiiPhaseValidationInstrumentedTest {
     @Test
     fun selectedTableFormattingOverlayAddsRowsColumnsAndSupportsUndo() {
         val holder = CanvasStateHolder()
+        var switchedMoveId: String? = null
         val initialTable = PageObject.TableObject(
             id = "tbl_fmt",
             zOrder = 1L,
@@ -116,7 +120,8 @@ class XviiiPhaseValidationInstrumentedTest {
                                 tableState = holder.mutateTableStructure(id, mut)?.updatedTable
                             },
                             onDeleteTable = { tableState = null },
-                            onDismiss = {}
+                            onDismiss = {},
+                            onSwitchToMoveMode = { switchedMoveId = it }
                         )
                     }
                 }
@@ -163,6 +168,80 @@ class XviiiPhaseValidationInstrumentedTest {
         val afterColUndo = holder.getPageObject("tbl_fmt") as PageObject.TableObject
         assertEquals(4, afterColUndo.rows)
         assertEquals(2, afterColUndo.columns)
+
+        composeRule.onNodeWithTag("table_move_mode_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("tbl_fmt", switchedMoveId)
+    }
+
+    @Test
+    fun aiCopilotSheetDisplaysHighContrastScopeAndBatchUndoAction() {
+        var undoCalled = false
+        composeRule.setContent {
+            StylusNoteTheme {
+                AiCopilotSheet(
+                    notebookTitle = "Teszt füzet",
+                    pageNumber = 1,
+                    totalPageCount = 3,
+                    consentState = AiConsentState(aiEnabled = true, consentAccepted = true),
+                    onOpenConsentSettings = {},
+                    onFormatWithAi = { _, _ -> Result.success("OK") },
+                    onDismiss = {},
+                    canUndoLastAiFormat = true,
+                    onUndoLastAiFormat = {
+                        undoCalled = true
+                        Result.success("Visszavonva")
+                    }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ai_scope_${AiCopilotScope.ENTIRE_WORKBOOK.name}")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNodeWithTag("ai_undo_last_format_button")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+        assertTrue(undoCalled)
+
+        // Verify Android Ink strokes + AI objects batch undo/redo natively with libink.so
+        val batchHolder = CanvasStateHolder()
+        val s1 = StrokeBinarySerializer.toIndexedDryStroke(
+            PersistedStrokeRecord(
+                id = "ai_s1",
+                layer = StrokeLayerType.INK,
+                zOrder = 1L,
+                brushConfig = BrushConfig(toolType = BrushToolType.FOUNTAIN_PEN, sizePt = 2f),
+                canonicalColorArgb = BrushConfig.DEFAULT_INK_COLOR_ARGB,
+                sizePt = 2f,
+                samples = listOf(
+                    StylusPointSample(20f, 20f, 0L, 0.5f, 0f, 0f, false),
+                    StylusPointSample(60f, 20f, 10L, 0.5f, 0f, 0f, false)
+                ),
+                bounds = DocRect(20f, 20f, 60f, 20f)
+            )
+        ).first
+        batchHolder.addCommittedStrokes(listOf(s1))
+        val txtObj = PageObject.FormattedTextObject(
+            id = "ai_txt",
+            zOrder = 10L,
+            bounds = DocRect(20f, 20f, 120f, 44f),
+            text = "Teszt szöveg",
+            sourceStrokeIds = listOf("ai_s1")
+        )
+        assertNotNull(
+            batchHolder.applyAiFormattingBatch(
+                removedStrokeIds = listOf("ai_s1"),
+                addedObjects = listOf(txtObj),
+                addedSnappedStrokes = emptyList()
+            )
+        )
+        assertEquals(0, batchHolder.strokeCount)
+        assertEquals(1, batchHolder.allPageObjects().size)
+        batchHolder.undoWithAction()
+        assertEquals(1, batchHolder.strokeCount)
+        assertEquals(0, batchHolder.allPageObjects().size)
     }
 
     @Test

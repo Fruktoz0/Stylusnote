@@ -50,11 +50,6 @@ object HoverPeekResolver {
 
         for (obj in pageObjects) {
             val candidate: Pair<HoverPeekTarget, Int>? = when (obj) {
-                is PageObject.InkCalloutObject -> {
-                    if (obj.bounds.inflate(8f).contains(docXPt, docYPt)) {
-                        HoverPeekTarget.CalloutPeek(obj) to 3
-                    } else null
-                }
                 is PageObject.ClozeTapeObject -> {
                     val inside = ObjectAttachmentGeometry.containsPointInRotatedRect(
                         xPt = docXPt,

@@ -1,6 +1,9 @@
 package hu.bdev.stylusnote.domain
 
+import hu.bdev.stylusnote.core.ai.FormattedTextLayoutBlock
+import hu.bdev.stylusnote.core.ai.HandwritingFormatGeometry
 import hu.bdev.stylusnote.core.hardware.StylusPointSample
+import hu.bdev.stylusnote.core.hardware.sanitizeBatchStrokeSamples
 import hu.bdev.stylusnote.core.math.DocRect
 import hu.bdev.stylusnote.core.math.HoverPeekResolver
 import hu.bdev.stylusnote.core.math.HoverPeekTarget
@@ -71,15 +74,17 @@ class XviiiPhaseValidationUnitTest {
         val callout = PageObject.InkCalloutObject(
             id = "callout_1",
             zOrder = 8L,
-            bounds = DocRect(500f, 120f, 540f, 154f),
+            bounds = DocRect(500f, 120f, 524f, 144f),
             title = "Bizonyítás",
             badgeColorArgb = 0xFF2563EB.toInt(),
-            strokes = listOf(stroke)
+            strokes = listOf(stroke),
+            badgeStyle = PageObject.CalloutBadgeStyle.PIN
         )
         val decodedCallout = StrokeBinarySerializer.decodePageObject(
             StrokeBinarySerializer.encodePageObject(callout)
         ) as PageObject.InkCalloutObject
         assertEquals("Bizonyítás", decodedCallout.title)
+        assertEquals(PageObject.CalloutBadgeStyle.PIN, decodedCallout.badgeStyle)
         assertEquals(1, decodedCallout.strokes.size)
         assertEquals(2, decodedCallout.strokes.first().samples.size)
 
@@ -102,11 +107,11 @@ class XviiiPhaseValidationUnitTest {
     }
 
     @Test
-    fun hoverPeekResolverFindsCalloutAndMaskedClozeRespectingRevealedSet() {
+    fun hoverPeekResolverExcludesCalloutAndFindsMaskedClozeRespectingRevealedSet() {
         val callout = PageObject.InkCalloutObject(
             id = "c1",
             zOrder = 2L,
-            bounds = DocRect(100f, 100f, 140f, 134f)
+            bounds = DocRect(100f, 100f, 124f, 124f)
         )
         val cloze = PageObject.ClozeTapeObject(
             id = "cl1",
@@ -122,8 +127,8 @@ class XviiiPhaseValidationUnitTest {
         )
         val list = listOf(callout, cloze, img)
 
-        val hitCallout = HoverPeekResolver.resolveTargetAt(118f, 115f, list)
-        assertTrue(hitCallout is HoverPeekTarget.CalloutPeek)
+        // Margin callout badges deliberately skip Hover Peek so hovering pen never obstructs them
+        assertNull(HoverPeekResolver.resolveTargetAt(112f, 112f, list))
 
         val hitCloze = HoverPeekResolver.resolveTargetAt(240f, 215f, list, revealedClozeTapeIds = emptySet())
         assertTrue(hitCloze is HoverPeekTarget.ClozePeek)
@@ -229,5 +234,90 @@ class XviiiPhaseValidationUnitTest {
         val defaultState = MagneticRulerState()
         assertTrue(defaultState.lengthPx >= 900f)
         assertTrue(defaultState.thicknessPx >= 110f)
+    }
+
+    @Test
+    fun rulerBatchStrokeInputSanitizationDeduplicatesStationaryRulerEndpoints() {
+        val clampedDuplicateSamples = listOf(
+            StylusPointSample(100f, 200f, 10L, 0.5f, 0f, 0f, false),
+            StylusPointSample(100f, 200f, 8L, 0.5f, 0f, 0f, false),
+            StylusPointSample(180f, 200f, 14L, 0.6f, 0f, 0f, false),
+            StylusPointSample(180f, 200f, 14L, 0.6f, 0f, 0f, false),
+            StylusPointSample(240f, 200f, 22L, 0.6f, 0f, 0f, false)
+        )
+        val batch = sanitizeBatchStrokeSamples(
+            samples = clampedDuplicateSamples,
+            minElapsedTimeMillis = 12L
+        )
+        assertEquals(3, batch.size)
+        assertEquals(12L, batch[0].elapsedTimeMillis)
+        assertEquals(14L, batch[1].elapsedTimeMillis)
+        assertEquals(22L, batch[2].elapsedTimeMillis)
+    }
+
+    @Test
+    fun handwritingFormatGeometryReflowPreventsOverlappingBlocksAndNormalizesScale() {
+        val blocks = listOf(
+            FormattedTextLayoutBlock(
+                bounds = DocRect(40f, 60f, 420f, 100f),
+                text = "# Bevezetés",
+                blockRole = "heading",
+                canonicalColorArgb = 0xFF1E293B.toInt(),
+                sourceStrokeIds = listOf("s1"),
+                originalStrokes = emptyList()
+            ),
+            FormattedTextLayoutBlock(
+                bounds = DocRect(40f, 75f, 420f, 125f),
+                text = "- Első pont -> Következmény\n- Második pont => Megoldás",
+                blockRole = "list",
+                canonicalColorArgb = 0xFF1E293B.toInt(),
+                sourceStrokeIds = listOf("s2", "s3"),
+                originalStrokes = emptyList()
+            )
+        )
+        val resolved = HandwritingFormatGeometry.resolveNonOverlappingTextBlocks(blocks)
+        assertEquals(2, resolved.size)
+        assertTrue(resolved[0].fontSizePt > resolved[1].fontSizePt)
+        assertTrue(resolved[1].bounds.topPt >= resolved[0].bounds.bottomPt + 8f - 0.01f)
+        assertTrue(resolved[1].text.contains("• Első pont → Következmény"))
+        assertTrue(resolved[1].text.contains("⇒ Megoldás"))
+    }
+
+    @Test
+    fun canvasStateHolderApplyAiFormattingBatchSupportsSingleStepUndoAndRedo() {
+        val holder = CanvasStateHolder()
+        val txt = PageObject.FormattedTextObject(
+            id = "obj_txt",
+            zOrder = 10L,
+            bounds = DocRect(20f, 20f, 120f, 44f),
+            text = "Szöveg",
+            fontSizePt = 14f,
+            sourceStrokeIds = listOf("ai_s1")
+        )
+        val ltx = PageObject.LatexObject(
+            id = "obj_ltx",
+            zOrder = 11L,
+            bounds = DocRect(20f, 50f, 120f, 80f),
+            latexSource = "x^2",
+            sourceStrokeIds = listOf("ai_s2")
+        )
+        val batch = holder.applyAiFormattingBatch(
+            removedStrokeIds = emptyList(),
+            addedObjects = listOf(txt, ltx),
+            addedSnappedStrokes = emptyList()
+        )
+        assertNotNull(batch)
+        assertEquals(2, holder.allPageObjects().size)
+        assertTrue(holder.peekUndoIsAiFormatBatch())
+
+        // Single Undo removes both AI objects atomically
+        val undoRes = holder.undoWithAction()
+        assertNotNull(undoRes.action)
+        assertEquals(0, holder.allPageObjects().size)
+
+        // Single Redo restores both AI objects again
+        val redoRes = holder.redoWithAction()
+        assertNotNull(redoRes.action)
+        assertEquals(2, holder.allPageObjects().size)
     }
 }

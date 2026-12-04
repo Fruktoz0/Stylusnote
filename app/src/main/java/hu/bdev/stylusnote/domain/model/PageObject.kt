@@ -690,9 +690,16 @@ sealed interface PageObject {
         }
     }
 
+    enum class CalloutBadgeStyle(val labelHu: String) {
+        BUBBLE("Buborék"),
+        PIN("Gombostű"),
+        BOOKMARK("Könyvjelző"),
+        STAR("Csillag")
+    }
+
     /**
      * Collapsible margin/PDF handwritten callout badge (`OBJECT_TAG_INK_CALLOUT = 11`).
-     * Renders compactly as a small badge on the page/PDF margin and expands on tap or Hover Peek
+     * Renders compactly as a customizable icon badge on the page/PDF margin and expands on tap
      * to reveal up to 10+ lines of handwritten notes stored locally inside [strokes].
      */
     data class InkCalloutObject(
@@ -704,14 +711,15 @@ sealed interface PageObject {
         val expandedWidthPt: Float = DEFAULT_EXPANDED_WIDTH_PT,
         val expandedHeightPt: Float = DEFAULT_EXPANDED_HEIGHT_PT,
         val strokes: List<PersistedStrokeRecord> = emptyList(),
-        val createdAtEpochMs: Long = 0L
+        val createdAtEpochMs: Long = 0L,
+        val badgeStyle: CalloutBadgeStyle = CalloutBadgeStyle.BUBBLE
     ) : PageObject {
         override fun transform(affine: AffineTransform2D): PageObject {
             val transformed = affine.transformRect(bounds)
             val cx = transformed.centerXPt
             val cy = transformed.centerYPt
-            val halfW = (transformed.widthPt * 0.5f).coerceIn(16f, 44f)
-            val halfH = (transformed.heightPt * 0.5f).coerceIn(14f, 38f)
+            val halfW = (transformed.widthPt * 0.5f).coerceIn(9f, 36f)
+            val halfH = (transformed.heightPt * 0.5f).coerceIn(9f, 36f)
             return copy(
                 bounds = DocRect(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
             )
@@ -730,8 +738,9 @@ sealed interface PageObject {
             copy(badgeColorArgb = canonicalColorArgb)
 
         companion object {
-            const val DEFAULT_BADGE_WIDTH_PT: Float = 40f
-            const val DEFAULT_BADGE_HEIGHT_PT: Float = 34f
+            const val DEFAULT_BADGE_SIZE_PT: Float = 24f
+            const val DEFAULT_BADGE_WIDTH_PT: Float = 24f
+            const val DEFAULT_BADGE_HEIGHT_PT: Float = 24f
             const val DEFAULT_EXPANDED_WIDTH_PT: Float = 280f
             const val DEFAULT_EXPANDED_HEIGHT_PT: Float = 230f
             const val DEFAULT_BADGE_COLOR_ARGB: Int = 0xFF2563EB.toInt()

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CopyAll
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.ZoomIn
@@ -52,6 +53,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -503,8 +505,46 @@ fun StylusDrawingSurface(
         }
     }
 
+    val updatedMultiPageSession by rememberUpdatedState(multiPageSessionManager)
+    val updatedMultiPageLayout by rememberUpdatedState(multiPageLayout)
+    val updatedSinglePageId by rememberUpdatedState(initialPageId)
+
     DisposableEffect(liveObjectInteractionController) {
-        val listener: () -> Unit = { dryCanvasViewRef?.invalidate() }
+        val listener: () -> Unit = {
+            val req = liveObjectInteractionController?.consumePendingLassoRequest()
+            if (req != null) {
+                uiMainHandler.post {
+                    val session = updatedMultiPageSession
+                    val layout = updatedMultiPageLayout
+                    val resolvedPageId = req.pageId ?: updatedSinglePageId
+                    val slot = if (resolvedPageId != null) layout?.slotForPageId(resolvedPageId) else null
+                    val holder = if (session != null && resolvedPageId != null) {
+                        session.getReadyRuntime(resolvedPageId)?.canvasStateHolder
+                    } else {
+                        dryStrokeStore as? CanvasStateHolder
+                    }
+                    if (holder != null && (req.strokeIds.isNotEmpty() || req.objectIds.isNotEmpty())) {
+                        lassoRuntime.targetPageId = resolvedPageId
+                        lassoRuntime.targetOriginXPt = slot?.leftPt ?: 0f
+                        lassoRuntime.targetOriginYPt = slot?.topPt ?: 0f
+                        lassoRuntime.selectedIds = req.strokeIds
+                        lassoRuntime.selectedObjectIds = req.objectIds
+                        lassoRuntime.selectionBounds = holder.computeCombinedSelectionBounds(
+                            req.strokeIds,
+                            req.objectIds
+                        )
+                        lassoRuntime.isDraggingSelection = false
+                        lassoRuntime.isRotatingSelection = false
+                        lassoRuntime.activePolygon = ArrayList()
+                        lassoSelectionVersion.longValue++
+                        lassoDrawTick.longValue++
+                    }
+                    dryCanvasViewRef?.invalidate()
+                }
+            } else {
+                dryCanvasViewRef?.invalidate()
+            }
+        }
         liveObjectInteractionController?.addListener(listener)
         onDispose {
             liveObjectInteractionController?.removeListener(listener)
@@ -1609,6 +1649,9 @@ fun StylusDrawingSurface(
             private var activeBatchOriginXPt: Float = 0f
             private var activeBatchOriginYPt: Float = 0f
             private var lastBatchSample: StylusPointSample? = null
+            private var lastSubmittedBatchElapsedMs: Long = -1L
+            private var lastSubmittedBatchXPt: Float = Float.NaN
+            private var lastSubmittedBatchYPt: Float = Float.NaN
             private val screenToDocMatrix = Matrix()
             private val docToScreenMatrix = Matrix()
             private val identityMatrix = Matrix()
@@ -1873,6 +1916,9 @@ fun StylusDrawingSurface(
                             firstSample
                         }
                         lastBatchSample = localFirstSample
+                        lastSubmittedBatchElapsedMs = localFirstSample.elapsedTimeMillis.coerceAtLeast(0L)
+                        lastSubmittedBatchXPt = localFirstSample.xPt
+                        lastSubmittedBatchYPt = localFirstSample.yPt
                         val input = localFirstSample.toSingleStrokeInput(toolType)
                         val strokeId = view.startStroke(
                             input = input,
@@ -1920,22 +1966,69 @@ fun StylusDrawingSurface(
                         val strokeId = activeStrokeId ?: return
                         if (realSamples.isEmpty() && predictedSamples.isEmpty()) return
 
-                        realSamples.lastOrNull()?.let { latest ->
-                            lastBatchSample = shiftSingleSample(latest)
-                        }
                         val ox = -activeBatchOriginXPt
                         val oy = -activeBatchOriginYPt
-                        val realBatch = realSamples.toStrokeInputBatch(toolType, offsetXPt = ox, offsetYPt = oy)
-                        val predBatch = if (predictedSamples.isEmpty()) {
+                        val sanitizedReal = ArrayList<StylusPointSample>(realSamples.size)
+                        var cursorElapsed = lastSubmittedBatchElapsedMs.coerceAtLeast(0L)
+                        var cursorX = lastSubmittedBatchXPt
+                        var cursorY = lastSubmittedBatchYPt
+                        for (i in 0 until realSamples.size) {
+                            val shifted = shiftSingleSample(realSamples[i])
+                            val t = shifted.elapsedTimeMillis.coerceAtLeast(0L)
+                            val sameCoord = cursorX.isFinite() && cursorY.isFinite() &&
+                                shifted.xPt == cursorX && shifted.yPt == cursorY
+                            if (sameCoord && t <= cursorElapsed) continue
+                            val safeT = if (t <= cursorElapsed && sameCoord) {
+                                continue
+                            } else if (t < cursorElapsed) {
+                                cursorElapsed + 1L
+                            } else {
+                                t
+                            }
+                            cursorElapsed = safeT
+                            cursorX = shifted.xPt
+                            cursorY = shifted.yPt
+                            sanitizedReal.add(realSamples[i].copy(elapsedTimeMillis = safeT))
+                        }
+                        if (sanitizedReal.isEmpty()) return
+                        lastBatchSample = shiftSingleSample(sanitizedReal.last())
+                        lastSubmittedBatchElapsedMs = cursorElapsed
+                        lastSubmittedBatchXPt = cursorX
+                        lastSubmittedBatchYPt = cursorY
+
+                        val realBatch = sanitizedReal.toStrokeInputBatch(
+                            toolType = toolType,
+                            offsetXPt = ox,
+                            offsetYPt = oy,
+                            minElapsedTimeMillis = sanitizedReal.first().elapsedTimeMillis
+                        )
+                        val filteredPredicted = if (predictedSamples.isEmpty()) {
+                            emptyList()
+                        } else {
+                            predictedSamples.filter { it.elapsedTimeMillis > cursorElapsed }
+                        }
+                        val predBatch = if (filteredPredicted.isEmpty()) {
                             ImmutableStrokeInputBatch.EMPTY
                         } else {
-                            predictedSamples.toStrokeInputBatch(toolType, offsetXPt = ox, offsetYPt = oy)
+                            filteredPredicted.toStrokeInputBatch(
+                                toolType = toolType,
+                                offsetXPt = ox,
+                                offsetYPt = oy,
+                                minElapsedTimeMillis = cursorElapsed + 1L
+                            )
                         }
-                        view.addToStroke(
-                            inputs = realBatch,
-                            strokeId = strokeId,
-                            prediction = predBatch
-                        )
+                        runCatching {
+                            view.addToStroke(
+                                inputs = realBatch,
+                                strokeId = strokeId,
+                                prediction = predBatch
+                            )
+                        }.onFailure {
+                            wetStrokeMetaMap.remove(strokeId)
+                            runCatching { view.cancelStroke(strokeId, null) }
+                            activeStrokeRejected = true
+                            activeStrokeId = null
+                        }
                     }
                     ActiveGestureMode.ERASER -> {
                         if (realSamples.isNotEmpty()) {
@@ -1970,6 +2063,9 @@ fun StylusDrawingSurface(
                             activeBatchOriginYPt = 0f
                             activeStrokeId = null
                             lastBatchSample = null
+                            lastSubmittedBatchElapsedMs = -1L
+                            lastSubmittedBatchXPt = Float.NaN
+                            lastSubmittedBatchYPt = Float.NaN
                             return
                         }
                         val view = inProgressViewRef ?: return
@@ -1977,22 +2073,53 @@ fun StylusDrawingSurface(
 
                         val ox = -activeBatchOriginXPt
                         val oy = -activeBatchOriginYPt
+                        var cursorElapsed = lastSubmittedBatchElapsedMs.coerceAtLeast(0L)
+                        var cursorX = lastSubmittedBatchXPt
+                        var cursorY = lastSubmittedBatchYPt
                         if (finalSamples.size > 1) {
-                            val intermediateBatch = finalSamples
-                                .subList(0, finalSamples.size - 1)
-                                .toStrokeInputBatch(toolType, offsetXPt = ox, offsetYPt = oy)
-                            view.addToStroke(
-                                inputs = intermediateBatch,
-                                strokeId = strokeId,
-                                prediction = ImmutableStrokeInputBatch.EMPTY
-                            )
+                            val sanitizedIntermediate = ArrayList<StylusPointSample>(finalSamples.size - 1)
+                            for (i in 0 until finalSamples.size - 1) {
+                                val shifted = shiftSingleSample(finalSamples[i])
+                                val t = shifted.elapsedTimeMillis.coerceAtLeast(0L)
+                                val sameCoord = cursorX.isFinite() && cursorY.isFinite() &&
+                                    shifted.xPt == cursorX && shifted.yPt == cursorY
+                                if (sameCoord && t <= cursorElapsed) continue
+                                val safeT = maxOf(cursorElapsed, t)
+                                cursorElapsed = safeT
+                                cursorX = shifted.xPt
+                                cursorY = shifted.yPt
+                                sanitizedIntermediate.add(finalSamples[i].copy(elapsedTimeMillis = safeT))
+                            }
+                            if (sanitizedIntermediate.isNotEmpty()) {
+                                val intermediateBatch = sanitizedIntermediate.toStrokeInputBatch(
+                                    toolType = toolType,
+                                    offsetXPt = ox,
+                                    offsetYPt = oy,
+                                    minElapsedTimeMillis = sanitizedIntermediate.first().elapsedTimeMillis
+                                )
+                                runCatching {
+                                    view.addToStroke(
+                                        inputs = intermediateBatch,
+                                        strokeId = strokeId,
+                                        prediction = ImmutableStrokeInputBatch.EMPTY
+                                    )
+                                }
+                            }
                         }
-                        val terminalSample = finalSamples.lastOrNull()?.let(::shiftSingleSample) ?: lastBatchSample
+                        val rawTerminal = finalSamples.lastOrNull()?.let(::shiftSingleSample) ?: lastBatchSample
+                        val terminalSample = rawTerminal?.let { s ->
+                            s.copy(elapsedTimeMillis = maxOf(s.elapsedTimeMillis, cursorElapsed + 1L))
+                        }
                         if (terminalSample != null) {
-                            view.finishStroke(
-                                input = terminalSample.toSingleStrokeInput(toolType),
-                                strokeId = strokeId
-                            )
+                            runCatching {
+                                view.finishStroke(
+                                    input = terminalSample.toSingleStrokeInput(toolType),
+                                    strokeId = strokeId
+                                )
+                            }.onFailure {
+                                wetStrokeMetaMap.remove(strokeId)
+                                runCatching { view.cancelStroke(strokeId, null) }
+                            }
                         } else {
                             wetStrokeMetaMap.remove(strokeId)
                             view.cancelStroke(strokeId, null)
@@ -2001,6 +2128,9 @@ fun StylusDrawingSurface(
                         lastBatchSample = null
                         activeBatchOriginXPt = 0f
                         activeBatchOriginYPt = 0f
+                        lastSubmittedBatchElapsedMs = -1L
+                        lastSubmittedBatchXPt = Float.NaN
+                        lastSubmittedBatchYPt = Float.NaN
                     }
                     ActiveGestureMode.ERASER -> {
                         if (finalSamples.isNotEmpty()) {
@@ -2048,6 +2178,9 @@ fun StylusDrawingSurface(
                 }
                 activeStrokeId = null
                 lastBatchSample = null
+                lastSubmittedBatchElapsedMs = -1L
+                lastSubmittedBatchXPt = Float.NaN
+                lastSubmittedBatchYPt = Float.NaN
             }
         }
     }
@@ -3023,10 +3156,11 @@ fun StylusDrawingSurface(
                                             livePreview = if (liveObjectOnSlot) activeLivePreview else null,
                                             lassoObjectIds = if (lassoActiveOnSlot) lassoRuntime.selectedObjectIds else emptySet(),
                                             lassoAffine = if (lassoActiveOnSlot) lassoLiveAffine else null,
-                                            skipObjectIds = if (lassoActiveOnSlot && lassoLiveAffine != null) {
-                                                lassoRuntime.selectedObjectIds
-                                            } else {
-                                                emptySet()
+                                            skipObjectIds = buildSet {
+                                                if (lassoActiveOnSlot && lassoLiveAffine != null) {
+                                                    addAll(lassoRuntime.selectedObjectIds)
+                                                }
+                                                liveObjectInteractionController?.hiddenUnderInkObjectId?.let(::add)
                                             },
                                             isOledMode = isOled
                                         )
@@ -3136,10 +3270,11 @@ fun StylusDrawingSurface(
                                         livePreview = if (liveObjectOnSingle) activeLivePreview else null,
                                         lassoObjectIds = if (lassoActiveOnSingle) lassoRuntime.selectedObjectIds else emptySet(),
                                         lassoAffine = if (lassoActiveOnSingle) lassoLiveAffine else null,
-                                        skipObjectIds = if (lassoActiveOnSingle && lassoLiveAffine != null) {
-                                            lassoRuntime.selectedObjectIds
-                                        } else {
-                                            emptySet()
+                                        skipObjectIds = buildSet {
+                                            if (lassoActiveOnSingle && lassoLiveAffine != null) {
+                                                addAll(lassoRuntime.selectedObjectIds)
+                                            }
+                                            liveObjectInteractionController?.hiddenUnderInkObjectId?.let(::add)
                                         },
                                         isOledMode = isOled
                                     )
@@ -3368,9 +3503,12 @@ fun StylusDrawingSurface(
         } else {
             dryStrokeStore as? CanvasStateHolder
         }
-        val selectedHasTable = stateHolder != null && lassoRuntime.selectedObjectIds.any { id ->
-            stateHolder.getPageObject(id) is PageObject.TableObject
+        val selectedTableId = stateHolder?.let { h ->
+            lassoRuntime.selectedObjectIds.firstOrNull { id ->
+                h.getPageObject(id) is PageObject.TableObject
+            }
         }
+        val selectedHasTable = selectedTableId != null
         if (lassoRuntime.selectedIds.isNotEmpty() ||
             lassoRuntime.selectedObjectIds.isNotEmpty() ||
             lassoRuntime.activePolygon.isNotEmpty()
@@ -3420,6 +3558,15 @@ fun StylusDrawingSurface(
                 selectedCount = selectedCount,
                 canAiAutoFormat = lassoRuntime.selectedIds.isNotEmpty(),
                 canRotate = !selectedHasTable,
+                onEditSelectedTable = selectedTableId?.let { tblId ->
+                    {
+                        val targetPageId = lassoRuntime.targetPageId
+                        clearLassoSelectionAfterConversion(true)
+                        routerConfigHolder.onLassoSelectedObjectInPageCallback
+                            ?.invoke(targetPageId, tblId)
+                            ?: routerConfigHolder.onLassoSelectedObjectCallback(tblId)
+                    }
+                },
                 onAiAutoFormatSelection = {
                     val activeSelectedIds = lassoRuntime.selectedIds.toSet()
                     if (activeSelectedIds.isEmpty()) return@LassoSelectionActionBar
@@ -3921,6 +4068,7 @@ private fun LassoSelectionActionBar(
     selectedCount: Int,
     canAiAutoFormat: Boolean,
     canRotate: Boolean = true,
+    onEditSelectedTable: (() -> Unit)? = null,
     onAiAutoFormatSelection: () -> Unit,
     onConvertToLatex: (() -> Unit)? = null,
     onTransformSelection: (AffineTransform2D) -> Unit,
@@ -3949,6 +4097,22 @@ private fun LassoSelectionActionBar(
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(end = 4.dp)
             )
+            if (onEditSelectedTable != null) {
+                FilledTonalButton(
+                    onClick = onEditSelectedTable,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("lasso_edit_table_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "Táblázat szerkesztése",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Táblázat szerk.", style = MaterialTheme.typography.labelMedium)
+                }
+            }
             if (canAiAutoFormat) {
                 FilledTonalButton(
                     onClick = onAiAutoFormatSelection,

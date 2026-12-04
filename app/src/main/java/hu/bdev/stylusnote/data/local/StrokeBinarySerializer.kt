@@ -406,6 +406,7 @@ object StrokeBinarySerializer {
                 out.writeFloat(obj.expandedHeightPt)
                 out.writeLong(obj.createdAtEpochMs)
                 writeEmbeddedStrokeList(out, obj.strokes)
+                out.writeInt(obj.badgeStyle.ordinal)
             }
             is PageObject.TocCardObject -> {
                 writeUtfString(out, obj.title)
@@ -618,6 +619,13 @@ object StrokeBinarySerializer {
                 val expandedH = input.readFloat().coerceIn(110f, 520f)
                 val createdAt = input.readLong()
                 val strokes = readEmbeddedStrokeList(input)
+                val badgeStyle = if (input.available() >= 4) {
+                    val idx = input.readInt()
+                    PageObject.CalloutBadgeStyle.entries.getOrNull(idx)
+                        ?: PageObject.CalloutBadgeStyle.BUBBLE
+                } else {
+                    PageObject.CalloutBadgeStyle.BUBBLE
+                }
                 PageObject.InkCalloutObject(
                     id = id,
                     zOrder = zOrder,
@@ -627,7 +635,8 @@ object StrokeBinarySerializer {
                     expandedWidthPt = expandedW,
                     expandedHeightPt = expandedH,
                     strokes = strokes,
-                    createdAtEpochMs = createdAt
+                    createdAtEpochMs = createdAt,
+                    badgeStyle = badgeStyle
                 )
             }
             OBJECT_TAG_TOC_CARD -> {

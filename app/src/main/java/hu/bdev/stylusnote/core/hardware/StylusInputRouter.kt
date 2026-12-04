@@ -96,32 +96,42 @@ internal fun computeShiftedStrokeInputPoint(
 }
 
 /**
- * Converts a sequence of [StylusPointSample] points into a [MutableStrokeInputBatch],
- * enforcing Ink's monotonic time, tilt `[0, PI/2]`, and orientation `[0, 2*PI)` invariants.
+ * Pure-Kotlin batch sample sanitizer enforcing strictly monotonic `elapsedTimeMillis` (>=
+ * [minElapsedTimeMillis]) and dropping stationary duplicate points (e.g. clamped magnetic ruler
+ * endpoints) before passing samples into native Ink's `MutableStrokeInputBatch`.
  */
-fun List<StylusPointSample>.toStrokeInputBatch(
-    toolType: InputToolType = InputToolType.STYLUS,
+fun sanitizeBatchStrokeSamples(
+    samples: List<StylusPointSample>,
     offsetXPt: Float = 0f,
-    offsetYPt: Float = 0f
-): MutableStrokeInputBatch {
-    val batch = MutableStrokeInputBatch()
-    if (isEmpty()) return batch
-
-    val reusableInput = StrokeInput()
-    var lastElapsedMs = 0L
+    offsetYPt: Float = 0f,
+    minElapsedTimeMillis: Long = 0L
+): List<StylusPointSample> {
+    if (samples.isEmpty()) return emptyList()
+    val out = ArrayList<StylusPointSample>(samples.size)
+    var lastElapsedMs = minElapsedTimeMillis.coerceAtLeast(0L)
+    var prevX = Float.NaN
+    var prevY = Float.NaN
+    var hasPrevPoint = false
     val maxTilt = (PI * 0.5).toFloat()
     val twoPi = (PI * 2.0).toFloat()
 
-    for (i in 0 until size) {
-        val sample = this[i]
+    for (i in 0 until samples.size) {
+        val sample = samples[i]
         val (shiftedX, shiftedY) = computeShiftedStrokeInputPoint(
             xPt = sample.xPt,
             yPt = sample.yPt,
             offsetXPt = offsetXPt,
             offsetYPt = offsetYPt
         ) ?: continue
-        val safeElapsed = maxOf(lastElapsedMs, sample.elapsedTimeMillis.coerceAtLeast(0L))
+        val rawElapsed = sample.elapsedTimeMillis.coerceAtLeast(minElapsedTimeMillis).coerceAtLeast(0L)
+        if (hasPrevPoint && shiftedX == prevX && shiftedY == prevY && rawElapsed <= lastElapsedMs) {
+            continue
+        }
+        val safeElapsed = maxOf(lastElapsedMs, rawElapsed)
         lastElapsedMs = safeElapsed
+        prevX = shiftedX
+        prevY = shiftedY
+        hasPrevPoint = true
 
         val safePressure = if (sample.pressure.isFinite()) sample.pressure.coerceIn(0f, 1f) else 0f
         val safeTilt = if (sample.tiltRadians.isFinite()) sample.tiltRadians.coerceIn(0f, maxTilt) else 0f
@@ -129,14 +139,50 @@ fun List<StylusPointSample>.toStrokeInputBatch(
         val wrappedOrientation = ((rawOrient % twoPi) + twoPi) % twoPi
         val safeOrientation = if (wrappedOrientation >= twoPi) 0f else wrappedOrientation
 
+        out.add(
+            sample.copy(
+                xPt = shiftedX,
+                yPt = shiftedY,
+                elapsedTimeMillis = safeElapsed,
+                pressure = safePressure,
+                tiltRadians = safeTilt,
+                orientationRadians = safeOrientation
+            )
+        )
+    }
+    return out
+}
+
+/**
+ * Converts a sequence of [StylusPointSample] points into a [MutableStrokeInputBatch],
+ * enforcing Ink's monotonic time, tilt `[0, PI/2]`, and orientation `[0, 2*PI)` invariants.
+ */
+fun List<StylusPointSample>.toStrokeInputBatch(
+    toolType: InputToolType = InputToolType.STYLUS,
+    offsetXPt: Float = 0f,
+    offsetYPt: Float = 0f,
+    minElapsedTimeMillis: Long = 0L
+): MutableStrokeInputBatch {
+    val batch = MutableStrokeInputBatch()
+    val sanitized = sanitizeBatchStrokeSamples(
+        samples = this,
+        offsetXPt = offsetXPt,
+        offsetYPt = offsetYPt,
+        minElapsedTimeMillis = minElapsedTimeMillis
+    )
+    if (sanitized.isEmpty()) return batch
+
+    val reusableInput = StrokeInput()
+    for (i in 0 until sanitized.size) {
+        val sample = sanitized[i]
         reusableInput.update(
-            x = shiftedX,
-            y = shiftedY,
-            elapsedTimeMillis = safeElapsed,
+            x = sample.xPt,
+            y = sample.yPt,
+            elapsedTimeMillis = sample.elapsedTimeMillis,
             toolType = toolType,
-            pressure = safePressure,
-            tiltRadians = safeTilt,
-            orientationRadians = safeOrientation
+            pressure = sample.pressure,
+            tiltRadians = sample.tiltRadians,
+            orientationRadians = sample.orientationRadians
         )
         batch.add(reusableInput)
     }
@@ -718,9 +764,12 @@ class StylusInputRouter<TEvent>(
                     )
                 )
 
-                // Predicted points MUST bypass OneEuroFilter to avoid phase-lag overshoot hooks.
-                val rawPredicted = if (predictedEvent != null) {
-                    predictorBridge.extractPredictedSamples(predictedEvent, activePointer.pointerId)
+                // Predicted points MUST bypass OneEuroFilter to avoid phase-lag overshoot hooks,
+                // and must be skipped when snapping along the magnetic ruler edge to prevent
+                // duplicate or non-monotonic prediction inputs.
+                val rawPredicted = if (!activeStrokeSnappedToRuler && predictedEvent != null) {
+                    predictorBridge?.extractPredictedSamples(predictedEvent, activePointer.pointerId)
+                        ?: emptyList()
                 } else {
                     emptyList()
                 }
@@ -730,7 +779,7 @@ class StylusInputRouter<TEvent>(
                     ArrayList<StylusPointSample>(rawPredicted.size).apply {
                         for (i in 0 until rawPredicted.size) {
                             val p = rawPredicted[i]
-                            if (p.eventTimeMs < frame.eventTimeMs) continue
+                            if (p.eventTimeMs <= frame.eventTimeMs) continue
                             add(
                                 toFilteredDocSample(
                                     xPx = p.xPx,

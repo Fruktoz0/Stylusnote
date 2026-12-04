@@ -501,35 +501,129 @@ object InkCalloutCanvasRenderer {
         } else {
             obj.badgeColorArgb
         }
-        val radius = (minOf(rect.width(), rect.height()) * 0.28f).coerceIn(4f, 12f)
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = if (isOledMode) 0x55000000 else 0x220F172A
+        }
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = baseColor
-            alpha = if (isOledMode) 52 else 34
+            alpha = if (isOledMode) 230 else 235
         }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 1.6f
-            color = baseColor
+            strokeWidth = 1.1f
+            color = if (isOledMode) 0xFFE2E8F0.toInt() else 0xFFFFFFFF.toInt()
+            alpha = 210
         }
-        canvas.drawRoundRect(rect, radius, radius, fillPaint)
-        canvas.drawRoundRect(rect, radius, radius, borderPaint)
-
-        // Small horizontal lines inside badge denoting collapsible ink note
-        val padX = rect.width() * 0.24f
-        val lineCount = if (obj.strokes.isNotEmpty()) 3 else 2
-        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 1.5f
+            strokeWidth = (minOf(rect.width(), rect.height()) * 0.085f).coerceIn(1.1f, 2.0f)
             strokeCap = Paint.Cap.ROUND
-            color = baseColor
+            strokeJoin = Paint.Join.ROUND
+            color = 0xFFFFFFFF.toInt()
         }
-        for (i in 0 until lineCount) {
-            val y = rect.top + rect.height() * (0.34f + i * 0.18f)
-            val endX = if (i == lineCount - 1) rect.right - padX * 1.4f else rect.right - padX
-            if (endX > rect.left + padX) {
-                canvas.drawLine(rect.left + padX, y, endX, y, linePaint)
+        val glyphFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFFFFFFFF.toInt()
+        }
+
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val s = minOf(rect.width(), rect.height())
+        val shadowOffset = (s * 0.06f).coerceIn(0.8f, 1.8f)
+
+        when (obj.badgeStyle) {
+            PageObject.CalloutBadgeStyle.BUBBLE -> {
+                val r = (s * 0.28f).coerceIn(3.5f, 8f)
+                val body = RectF(rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - s * 0.12f)
+                val tailPath = Path().apply {
+                    val tailX = body.left + body.width() * 0.28f
+                    moveTo(tailX, body.bottom - 1f)
+                    lineTo(tailX - s * 0.12f, rect.bottom - 0.5f)
+                    lineTo(tailX + s * 0.18f, body.bottom - 1f)
+                    close()
+                }
+                val shadowRect = RectF(body).apply { offset(0f, shadowOffset) }
+                canvas.drawRoundRect(shadowRect, r, r, shadowPaint)
+                canvas.drawRoundRect(body, r, r, fillPaint)
+                canvas.drawPath(tailPath, fillPaint)
+                canvas.drawRoundRect(body, r, r, strokePaint)
+
+                val padX = body.width() * 0.25f
+                val y1 = body.top + body.height() * 0.38f
+                val y2 = body.top + body.height() * 0.64f
+                canvas.drawLine(body.left + padX, y1, body.right - padX, y1, glyphPaint)
+                canvas.drawLine(body.left + padX, y2, body.right - padX * 1.35f, y2, glyphPaint)
             }
+            PageObject.CalloutBadgeStyle.PIN -> {
+                val rad = s * 0.44f
+                canvas.drawCircle(cx, cy + shadowOffset, rad, shadowPaint)
+                canvas.drawCircle(cx, cy, rad, fillPaint)
+                canvas.drawCircle(cx, cy, rad, strokePaint)
+                val headR = s * 0.16f
+                canvas.drawCircle(cx, cy - s * 0.08f, headR, glyphFill)
+                canvas.drawLine(cx, cy + s * 0.04f, cx, cy + s * 0.26f, glyphPaint)
+            }
+            PageObject.CalloutBadgeStyle.BOOKMARK -> {
+                val insetX = rect.width() * 0.14f
+                val insetY = rect.height() * 0.08f
+                val l = rect.left + insetX
+                val r = rect.right - insetX
+                val t = rect.top + insetY
+                val b = rect.bottom - insetY
+                val ribbon = Path().apply {
+                    moveTo(l, t)
+                    lineTo(r, t)
+                    lineTo(r, b)
+                    lineTo(cx, b - s * 0.24f)
+                    lineTo(l, b)
+                    close()
+                }
+                canvas.save()
+                canvas.translate(0f, shadowOffset)
+                canvas.drawPath(ribbon, shadowPaint)
+                canvas.restore()
+                canvas.drawPath(ribbon, fillPaint)
+                canvas.drawPath(ribbon, strokePaint)
+                val innerPad = (r - l) * 0.24f
+                canvas.drawLine(l + innerPad, t + (b - t) * 0.34f, r - innerPad, t + (b - t) * 0.34f, glyphPaint)
+            }
+            PageObject.CalloutBadgeStyle.STAR -> {
+                val rad = s * 0.44f
+                canvas.drawCircle(cx, cy + shadowOffset, rad, shadowPaint)
+                canvas.drawCircle(cx, cy, rad, fillPaint)
+                canvas.drawCircle(cx, cy, rad, strokePaint)
+                val starPath = Path()
+                val outerR = s * 0.25f
+                val innerR = outerR * 0.44f
+                for (i in 0 until 10) {
+                    val angle = (-PI / 2.0 + i * PI / 5.0)
+                    val radius = if (i % 2 == 0) outerR else innerR
+                    val px = cx + (radius * kotlin.math.cos(angle)).toFloat()
+                    val py = cy + (radius * kotlin.math.sin(angle)).toFloat()
+                    if (i == 0) starPath.moveTo(px, py) else starPath.lineTo(px, py)
+                }
+                starPath.close()
+                canvas.drawPath(starPath, glyphFill)
+            }
+        }
+
+        // Small crisp dot in top-right corner when note contains handwritten ink strokes
+        if (obj.strokes.isNotEmpty()) {
+            val dotR = (s * 0.12f).coerceIn(2.0f, 3.6f)
+            val dotX = rect.right - dotR * 1.1f
+            val dotY = rect.top + dotR * 1.1f
+            val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = 0xFFFFFFFF.toInt()
+            }
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = 0xFFF59E0B.toInt()
+            }
+            canvas.drawCircle(dotX, dotY, dotR + 0.8f, ringPaint)
+            canvas.drawCircle(dotX, dotY, dotR, dotPaint)
         }
     }
 }

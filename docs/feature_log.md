@@ -503,3 +503,27 @@ flowchart TD
   - `.\gradlew testDebugUnitTest --no-daemon`: **166/166** JVM unit teszt sikeres **32** tesztosztályban (`0` hiba, `0` errors, `0` kihagyás — benne a `XviiiPhaseValidationUnitTest` 7 tesztjével).
   - `.\gradlew :app:connectedDebugAndroidTest --no-daemon`: **56/56** műszerezett teszt sikeres (`25097RP43G - 17`, `0` hiba, `0` errors, `0` kihagyás — benne a `XviiiPhaseValidationInstrumentedTest` 6 tesztjével).
   - `.\gradlew :app:installDebug --no-daemon` + hidegindítás (`25097RP43G - 17`): `LaunchState: COLD`, `Status: ok`, `TotalTime: 737 ms`, `WaitTime: 741 ms`, üres crash `logcat`.
+
+---
+
+### [2026-12-04] — XIX. Javító & UX Finomhangolási Ütem (`Lépés 134`)
+
+- **Mágneses Vonalzó Rajzolási Crash Javítása (`StylusInputRouter.kt`, `StylusDrawingSurface.kt`):**
+  - `sanitizeBatchStrokeSamples` tisztítja a batch pontokat (szigorúan monoton `elapsedTimeMillis >= minElapsedTimeMillis` + a vonalzó végeire szorított azonos `(x, y)` duplikált pontok kiszűrése), `activeStrokeSnappedToRuler` mellett pedig teljesen kikapcsoltuk az előrejelzett pontokat (`predictedSamples = emptyList()`).
+  - A `wetStrokeSink` követi az utoljára beadott batch-időbélyeget/koordinátát (`lastSubmittedBatchElapsedMs`), és őrzött `runCatching` blokkal védi az `InProgressStrokesView.addToStroke` / `finishStroke` hívásokat.
+- **Margó-Megjegyzések (`InkCalloutObject`) Megújítása (`HoverPeekResolver.kt`, `PageObject.kt`, `StrokeBinarySerializer.kt`, `CodeBlockCanvasRenderer.kt`, `InkCalloutOverlay.kt`, `BrushSettingsPopover.kt`, `ToolDockPreferencesStore.kt`, `NotebookPageUtilityOverlays.kt`):**
+  - Eltávolítottuk az `InkCalloutObject`-ot a `HoverPeekResolver`-ből, így a lebegő varázsceruza előnézet többé nem zavarja a megjegyzéseket.
+  - Kisebb alapértelmezett méret (`24×24 pt`, palettán `Kicsi 20 / Közepes 24 / Nagy 28` választható) és 4 modern vektoros ikonstílus (`CalloutBadgeStyle`: `BUBBLE`, `PIN`, `BOOKMARK`, `STAR`, `.snote` visszafelé kompatibilis zárórekorddal) választható mind a `BrushSettingsPopover`-ben, mind a megjegyzés szerkesztőjében.
+  - Húzás közben az `InkCalloutOverlay` élő `Canvas` vektorral rajzolja a mozgó jelvényt (közben `LiveObjectInteractionController.setHiddenUnderInkObject` elrejti a Layer 2b statikus példányt szellemkép nélkül), elengedéskor pedig a `ContinuousPageLayout` segítségével másik oldalra is áthelyezhető 1 csoportosított Undo lépésben.
+- **Főoldali Kézi Kategória-PDF Szinkron (`BookshelfScreen.kt`):**
+  - Új `"PDF szinkron"` (`bookshelf_category_pdf_sync_button`) gomb a főoldali fejlécben, amely pörgettyűvel és állapotüzenettel azonnal futtatja a `CategoryPdfSyncEngine.syncNow`-t `Dispatchers.IO`-n.
+- **AI Formázó & Teljes Visszavonás (`AiCopilotSheet.kt`, `HandwritingFormatGeometry.kt`, `LatexOverlayNode.kt`, `CanvasStateHolder.kt`, `MultiPageSessionManager.kt`, `CanvasPageVectorRenderer.kt`, `BookshelfScreen.kt`):**
+  - Kontrasztos szegmentált hatókör-választó és egygombos `"Utolsó AI formázás teljes visszavonása"` (`ai_undo_last_format_button`) az `AiCopilotSheet`-ben; mind a `CanvasStateHolder.applyAiFormattingBatch` (1 `CompositeAction`), mind a `MultiPageSessionManager.activeTransactionId` biztosítja az egyszerre történő Undo/Redo visszavonást.
+  - Modern `FontFamily.SansSerif` / `Typeface.SANS_SERIF` megjelenítés `# ` / `## ` címsor-, `• ` lista- és `→`/`⇒`/`↔` nyílformázással; `1536 px` egész-oldalas strukturáló prompt + determinisztikus `HandwritingFormatGeometry.resolveNonOverlappingTextBlocks` átfedésfeloldás és médián alapú betűméret-normalizálás.
+- **Táblázat Lasszó ↔ Szerkesztés & Piszkozat Átemelés (`StylusDrawingSurface.kt`, `SelectedTableFormattingOverlay.kt`, `ScratchpadDrawerOverlay.kt`, `CanvasImageBitmapStore.kt`, `NotebookPageUtilityOverlays.kt`):**
+  - Teleírt táblázat lasszózásakor megjelent a `"Táblázat szerk."` (`lasso_edit_table_button`) gomb a `SelectedTableFormattingOverlay` megnyitásához, onnan pedig a `"Mozgatás"` (`table_move_mode_button`) gomb visszavált aktív Lasszóra.
+  - A `ScratchpadDrawerOverlay` örökli az aktív tollszín/-vastagság beállításokat (`defaultPenColorArgb`, `defaultPenSizePt`), és az `"Átemelés a lapra"` gomb azonnal aktív Lasszó-kijelölésben (`requestLassoSelection`) helyezi a lapra a vázlatot.
+- **XIX. Ütem Verifikáció (`25097RP43G - 17` Xiaomi Pad 8, Android 17):**
+  - `.\gradlew testDebugUnitTest --no-daemon`: **169/169** JVM unit teszt sikeres **32** tesztosztályban (`0` hiba, `0` errors, `0` kihagyás).
+  - `.\gradlew :app:connectedDebugAndroidTest --no-daemon`: **57/57** műszerezett teszt sikeres (`25097RP43G - 17`, `0` hiba, `0` errors, `0` kihagyás — benne a görgetésbiztosított `CloudSyncUiAndDatabaseInstrumentedTest` javítással és a `XviiiPhaseValidationInstrumentedTest` 7 tesztjével).
+  - `.\gradlew :app:installDebug --no-daemon` + hidegindítás (`886223b2`): `LaunchState: COLD`, `Status: ok`, `TotalTime: 736 ms`, `WaitTime: 742 ms`, üres crash `logcat`.

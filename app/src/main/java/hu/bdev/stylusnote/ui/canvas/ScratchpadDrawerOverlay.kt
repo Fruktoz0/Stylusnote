@@ -41,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,14 +83,27 @@ fun ScratchpadDrawerOverlay(
     yFraction: Float = 0.5f,
     viewportHeightPx: Int = 0,
     onUpdateYFraction: (Float) -> Unit = {},
+    defaultPenColorArgb: Int = 0xFF1E293B.toInt(),
+    defaultPenSizePt: Float = 2.0f,
     modifier: Modifier = Modifier
 ) {
-    var activeColorArgb by remember { mutableIntStateOf(0xFF1E293B.toInt()) }
+    var activeColorArgb by remember { mutableIntStateOf(defaultPenColorArgb) }
     var isEraserMode by remember { mutableStateOf(false) }
+
+    LaunchedEffect(defaultPenColorArgb) {
+        activeColorArgb = defaultPenColorArgb
+    }
 
     val logicalW = 360f
     val logicalH = 480f
-    val palette = listOf(0xFF1E293B.toInt(), 0xFF2563EB.toInt(), 0xFFDC2626.toInt())
+    val palette = remember(defaultPenColorArgb) {
+        buildList {
+            add(defaultPenColorArgb)
+            for (c in listOf(0xFF1E293B.toInt(), 0xFF2563EB.toInt(), 0xFFDC2626.toInt())) {
+                if (c !in this) add(c)
+            }
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         // Right-edge compact pull tab (visible when enabled and drawer is closed; vertically draggable)
@@ -301,7 +315,7 @@ fun ScratchpadDrawerOverlay(
                             logicalWidthPt = logicalW,
                             logicalHeightPt = logicalH,
                             activeColorArgb = activeColorArgb,
-                            strokeSizePt = 1.8f,
+                            strokeSizePt = defaultPenSizePt.coerceIn(0.4f, 12f),
                             isEraserMode = isEraserMode,
                             isOledMode = isOledMode,
                             allowTouchDrawing = true

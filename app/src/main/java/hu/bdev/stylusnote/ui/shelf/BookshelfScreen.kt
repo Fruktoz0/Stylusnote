@@ -88,6 +88,7 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -199,6 +200,7 @@ import hu.bdev.stylusnote.core.math.PageLayoutSlot
 import hu.bdev.stylusnote.core.math.SavedViewportAnchor
 import hu.bdev.stylusnote.core.math.ShapeMeta
 import hu.bdev.stylusnote.core.math.ShapeRecognizer
+import hu.bdev.stylusnote.data.export.CategoryPdfSyncEngine
 import hu.bdev.stylusnote.data.export.CloudProviderType
 import hu.bdev.stylusnote.data.export.CloudSyncPreferencesStore
 import hu.bdev.stylusnote.data.export.CloudSyncScheduler
@@ -411,6 +413,7 @@ fun BookshelfScreen(
     var drivePickerTargetFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var deleteConfirmFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var shelfNoticeHu by remember { mutableStateOf<String?>(null) }
+    var isSyncingCategoryPdfs by remember { mutableStateOf(false) }
     var trashItemCount by remember { mutableStateOf<Int?>(null) }
     var trashRefreshTick by remember { mutableIntStateOf(0) }
     val cloudPrefsStore = remember(context) { CloudSyncPreferencesStore(context.applicationContext) }
@@ -948,6 +951,76 @@ fun BookshelfScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "PDF import",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+
+                            FilledTonalButton(
+                                enabled = !isSyncingCategoryPdfs,
+                                onClick = {
+                                    isSyncingCategoryPdfs = true
+                                    shelfNoticeHu = "Kategória PDF-ek szinkronizálása a Drive-ba..."
+                                    scope.launch {
+                                        val message = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val appCtx = context.applicationContext
+                                                CloudSyncScheduler.cancelCategoryPdfSync(appCtx)
+                                                val settings = cloudPrefsStore.currentSettings()
+                                                if (!settings.isConfigured || settings.providerType != CloudProviderType.GOOGLE_DRIVE) {
+                                                    "Állítsd be a Google Drive kapcsolatot a Felhő mentés menüben."
+                                                } else {
+                                                    val mapped = database.folderDao().getFoldersWithDrivePdfMapping()
+                                                    val pendingDel = database.pendingDriveFolderDeletionDao().getAll()
+                                                    if (mapped.isEmpty() && pendingDel.isEmpty()) {
+                                                        "Nincs Drive-mappához csatolt kategória."
+                                                    } else {
+                                                        val driveFolderClient = GoogleDriveFolderClient(
+                                                            accessTokenProvider = {
+                                                                GoogleDriveAuthorizationHelper.requireSilentAccessToken(appCtx)
+                                                            }
+                                                        )
+                                                        val report = CategoryPdfSyncEngine.syncNow(
+                                                            context = appCtx,
+                                                            database = database,
+                                                            driveFolderClient = driveFolderClient
+                                                        )
+                                                        if (report.exportedPdfCount == 0 && report.trashedFolderCount == 0) {
+                                                            "Minden kategória PDF már naprakész a Drive-ban."
+                                                        } else {
+                                                            "Kategória PDF szinkron kész: ${report.exportedPdfCount} PDF feltöltve/frissítve."
+                                                        }
+                                                    }
+                                                }
+                                            }.getOrElse { err ->
+                                                "Kategória PDF szinkron hiba: ${err.message ?: "ismeretlen hiba"}"
+                                            }
+                                        }
+                                        isSyncingCategoryPdfs = false
+                                        shelfNoticeHu = message
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("bookshelf_category_pdf_sync_button")
+                            ) {
+                                if (isSyncingCategoryPdfs) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudUpload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "PDF szinkron",
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -3691,82 +3764,64 @@ private fun NotebookPagePane(
         formatText: Boolean
     ): hu.bdev.stylusnote.ui.canvas.PageFormatSummary {
         continuousSessionManager?.flushAllJournals()
+        val batchTxId = UUID.randomUUID().toString()
+        if (continuousSessionManager != null) {
+            continuousSessionManager.activeTransactionId = batchTxId
+        }
         var totalTexts = 0
         var totalFormulas = 0
         var totalShapes = 0
         var lastModel: String? = null
 
-        for (pageEntity in targets) {
-            val warmRuntime = continuousSessionManager?.getReadyRuntime(pageEntity.id)
-            val singleJournal = if (continuousSessionManager == null && pageEntity.id == target.pageId) {
-                strokeJournal
-            } else {
-                null
-            }
-            val summary = when {
-                warmRuntime != null -> {
-                    dirtyContinuousPageIds.add(pageEntity.id)
-                    formatInMemoryTarget(
-                        holder = warmRuntime.canvasStateHolder,
-                        journal = warmRuntime.strokeJournal,
-                        rasterCache = warmRuntime.dryInkRasterCache,
-                        onlyUnformattedOcr = onlyUnformattedOcr,
-                        formatText = formatText
-                    )
+        try {
+            for (pageEntity in targets) {
+                val warmRuntime = continuousSessionManager?.let { mgr ->
+                    mgr.getReadyRuntime(pageEntity.id) ?: mgr.ensurePageReady(pageEntity.id)
                 }
-                singleJournal != null -> {
-                    formatInMemoryTarget(
-                        holder = canvasStateHolder,
-                        journal = singleJournal,
-                        rasterCache = dryInkRasterCache,
-                        onlyUnformattedOcr = onlyUnformattedOcr,
-                        formatText = formatText
-                    )
+                val singleJournal = if (continuousSessionManager == null && pageEntity.id == target.pageId) {
+                    strokeJournal
+                } else {
+                    null
                 }
-                else -> {
-                    val pageDir = File(context.filesDir, "pages/${pageEntity.id}")
-                    val bgJournal = StrokeJournal(pageDirectory = pageDir)
-                    withContext(Dispatchers.IO) {
-                        val rec = bgJournal.openAndRecover()
-                        try {
-                            if (rec.isReadOnly || rec.strokes.isEmpty()) {
-                                hu.bdev.stylusnote.ui.canvas.PageFormatSummary(0, 0, 0)
-                            } else {
-                                val maxZ = rec.objects.maxOfOrNull { it.zOrder } ?: 1_000_000L
-                                val res = if (onlyUnformattedOcr) {
-                                    HandwritingToLatexConverter.formatUnformattedStrokesInPage(
-                                        pageStrokes = rec.strokes,
-                                        existingObjects = rec.objects,
-                                        ocrLanguage = notebookOcrLanguage,
-                                        geminiClient = geminiClient,
-                                        canvasStateHolder = null,
-                                        journalSink = bgJournal,
-                                        startingZOrder = maxZ
-                                    )
-                                } else {
-                                    HandwritingToLatexConverter.formatPageStrokesStructured(
-                                        pageStrokes = rec.strokes,
-                                        formatText = formatText,
-                                        geminiClient = geminiClient,
-                                        canvasStateHolder = null,
-                                        journalSink = bgJournal,
-                                        context = context,
-                                        startingZOrder = maxZ,
-                                        ocrLanguage = notebookOcrLanguage
-                                    )
-                                }
-                                res.getOrThrow()
-                            }
-                        } finally {
-                            bgJournal.close(compactBeforeClose = !rec.isReadOnly)
-                        }
+                val summary = when {
+                    warmRuntime != null -> {
+                        dirtyContinuousPageIds.add(pageEntity.id)
+                        formatInMemoryTarget(
+                            holder = warmRuntime.canvasStateHolder,
+                            journal = warmRuntime.strokeJournal,
+                            rasterCache = warmRuntime.dryInkRasterCache,
+                            onlyUnformattedOcr = onlyUnformattedOcr,
+                            formatText = formatText
+                        )
+                    }
+                    singleJournal != null -> {
+                        formatInMemoryTarget(
+                            holder = canvasStateHolder,
+                            journal = singleJournal,
+                            rasterCache = dryInkRasterCache,
+                            onlyUnformattedOcr = onlyUnformattedOcr,
+                            formatText = formatText
+                        )
+                    }
+                    else -> {
+                        hu.bdev.stylusnote.ui.canvas.PageFormatSummary(0, 0, 0)
                     }
                 }
+                totalTexts += summary.formattedTextCount
+                totalFormulas += summary.formattedFormulaCount
+                totalShapes += summary.formattedShapeCount
+                summary.modelIdUsed?.takeIf { it.isNotBlank() }?.let { lastModel = it }
             }
-            totalTexts += summary.formattedTextCount
-            totalFormulas += summary.formattedFormulaCount
-            totalShapes += summary.formattedShapeCount
-            summary.modelIdUsed?.takeIf { it.isNotBlank() }?.let { lastModel = it }
+        } finally {
+            continuousSessionManager?.activeTransactionId = null
+        }
+
+        if ((totalTexts + totalFormulas + totalShapes) > 0) {
+            if (continuousSessionManager != null) {
+                utilityState.lastAiFormatTxId = batchTxId
+            } else {
+                utilityState.lastAiFormatPendingSinglePage = true
+            }
         }
 
         return hu.bdev.stylusnote.ui.canvas.PageFormatSummary(
@@ -5372,6 +5427,8 @@ private fun NotebookPagePane(
                         ),
                         anchorLocalPt = anchorLocal,
                         badgeColorArgb = brushConfig.effectiveColorArgb(),
+                        badgeStyle = dockPrefs.calloutBadgeStyle,
+                        badgeSizePt = dockPrefs.calloutBadgeSizePt,
                         coroutineScope = coroutineScope,
                         onMutated = { mutPageId ->
                             pageThumbnailRenderer.invalidatePage(mutPageId)
@@ -5453,6 +5510,11 @@ private fun NotebookPagePane(
             hoverPeekEnabled = dockPrefs.hoverPeekEnabled,
             onToggleHoverPeek = { enabled ->
                 coroutineScope.launch { toolDockPrefsStore.saveHoverPeekEnabled(enabled) }
+            },
+            calloutBadgeStyle = dockPrefs.calloutBadgeStyle,
+            calloutBadgeSizePt = dockPrefs.calloutBadgeSizePt,
+            onCalloutBadgeConfigChange = { style, sizePt ->
+                coroutineScope.launch { toolDockPrefsStore.saveCalloutBadgeConfig(style, sizePt) }
             },
             onUpdateBrushConfig = onUpdateBrushConfig,
             onUpdateShapeDefaults = onUpdateShapeDefaults,
@@ -5541,6 +5603,62 @@ private fun NotebookPagePane(
                 viewportTransformTick++
             },
             onNoticeBanner = { msg -> copilotNoticeBannerHu = msg },
+            liveObjectInteractionController = liveObjectController,
+            onTransferCalloutBetweenPages = { srcPageId, dstPageId, calloutId, dxLocalPt, dyLocalPt ->
+                val mgr = continuousSessionManager
+                if (mgr != null) {
+                    val syncRes = mgr.tryTransferSelectionBetweenReadyPagesSync(
+                        sourcePageId = srcPageId,
+                        destPageId = dstPageId,
+                        strokeIds = emptyList(),
+                        objectIds = listOf(calloutId),
+                        offsetXPt = dxLocalPt,
+                        offsetYPt = dyLocalPt
+                    )
+                    if (syncRes != null) {
+                        pageThumbnailRenderer.invalidatePage(srcPageId)
+                        pageThumbnailRenderer.invalidatePage(dstPageId)
+                        dirtyContinuousPageIds.add(srcPageId)
+                        dirtyContinuousPageIds.add(dstPageId)
+                        externalDrawTick++
+                        historyRevisionTick++
+                        viewportTransformTick++
+                    } else {
+                        coroutineScope.launch {
+                            val asyncRes = mgr.transferSelectionBetweenPages(
+                                sourcePageId = srcPageId,
+                                destPageId = dstPageId,
+                                strokeIds = emptyList(),
+                                objectIds = listOf(calloutId),
+                                offsetXPt = dxLocalPt,
+                                offsetYPt = dyLocalPt
+                            )
+                            if (asyncRes != null) {
+                                pageThumbnailRenderer.invalidatePage(srcPageId)
+                                pageThumbnailRenderer.invalidatePage(dstPageId)
+                                dirtyContinuousPageIds.add(srcPageId)
+                                dirtyContinuousPageIds.add(dstPageId)
+                                externalDrawTick++
+                                historyRevisionTick++
+                                viewportTransformTick++
+                            }
+                        }
+                    }
+                }
+            },
+            defaultPenColorArgb = if (!brushConfig.toolType.isEraser && brushConfig.toolType != BrushToolType.LASSO) {
+                brushConfig.effectiveColorArgb()
+            } else {
+                ToolDockPreferencesStore.decodePerToolConfigs(dockPrefs.perToolConfigsRaw)[BrushToolType.FOUNTAIN_PEN]
+                    ?.effectiveColorArgb() ?: brushConfig.effectiveColorArgb()
+            },
+            defaultPenSizePt = if (!brushConfig.toolType.isEraser && brushConfig.toolType != BrushToolType.LASSO) {
+                brushConfig.clampedSizePt
+            } else {
+                ToolDockPreferencesStore.decodePerToolConfigs(dockPrefs.perToolConfigsRaw)[BrushToolType.FOUNTAIN_PEN]
+                    ?.clampedSizePt ?: 2.0f
+            },
+            onSwitchToLassoTool = { onSelectTool(BrushToolType.LASSO) },
             modifier = Modifier.fillMaxSize()
         )
 
@@ -5594,6 +5712,51 @@ private fun NotebookPagePane(
                         "Nem található formázható elem a kiválasztott hatókörben."
                     } else {
                         "Kész (${targets.size} oldal): ${summary.formattedTextCount} szöveg, ${summary.formattedFormulaCount} képlet, ${summary.formattedShapeCount} alakzat formázva."
+                    }
+                }
+            },
+            canUndoLastAiFormat = if (continuousSessionManager != null) {
+                utilityState.lastAiFormatTxId != null &&
+                    continuousSessionManager.undoCoordinator.peekUndo()?.transactionId == utilityState.lastAiFormatTxId
+            } else {
+                utilityState.lastAiFormatPendingSinglePage &&
+                    canvasStateHolder.peekUndoIsAiFormatBatch()
+            },
+            onUndoLastAiFormat = {
+                runCatching {
+                    val manager = continuousSessionManager
+                    if (manager != null) {
+                        val expectedTx = utilityState.lastAiFormatTxId
+                            ?: error("Nincs visszavonható AI formázás.")
+                        if (manager.undoCoordinator.peekUndo()?.transactionId != expectedTx) {
+                            error("Az AI formázás után már újabb művelet történt; használd a felső Visszavonás gombot.")
+                        }
+                        historyMutex.withLock {
+                            val res = manager.applyUndo()
+                                ?: error("Nem sikerült visszavonni az AI formázást.")
+                            for (mutatedId in res.mutatedPageIds) {
+                                dirtyContinuousPageIds.add(mutatedId)
+                                pageThumbnailRenderer.invalidatePage(mutatedId)
+                            }
+                            utilityState.lastAiFormatTxId = null
+                            externalDrawTick++
+                            historyRevisionTick++
+                            "Az utolsó AI formázás (${res.mutatedPageIds.size} oldal) teljesen visszavonva."
+                        }
+                    } else {
+                        val singleJournal = strokeJournal
+                            ?: error("Nincs elérhető oldaltörténet.")
+                        val outcome = canvasStateHolder.undoWithAction()
+                        val act = outcome.action ?: error("Nincs visszavonható AI formázás.")
+                        outcome.affectedBounds?.let { dryInkRasterCache.invalidateDocRect(it) }
+                        if (!isReadOnlyPage) {
+                            singleJournal.enqueueCanvasActionInverse(act)
+                        }
+                        utilityState.lastAiFormatPendingSinglePage = false
+                        pageThumbnailRenderer.invalidatePage(target.pageId)
+                        externalDrawTick++
+                        historyRevisionTick++
+                        "Az utolsó AI formázás teljesen visszavonva."
                     }
                 }
             },
@@ -5717,6 +5880,9 @@ private fun NotebookPageToolAndPieOverlays(
     onToggleCellAutoFit: (Boolean) -> Unit,
     hoverPeekEnabled: Boolean,
     onToggleHoverPeek: (Boolean) -> Unit,
+    calloutBadgeStyle: PageObject.CalloutBadgeStyle = PageObject.CalloutBadgeStyle.BUBBLE,
+    calloutBadgeSizePt: Float = PageObject.InkCalloutObject.DEFAULT_BADGE_SIZE_PT,
+    onCalloutBadgeConfigChange: (PageObject.CalloutBadgeStyle, Float) -> Unit = { _, _ -> },
     onUpdateBrushConfig: (BrushConfig) -> Unit,
     onUpdateShapeDefaults: (Float, Int, Boolean) -> Unit,
     onLastTableConfigChange: (TableCreationConfig) -> Unit,
@@ -5756,6 +5922,9 @@ private fun NotebookPageToolAndPieOverlays(
             onToggleCellAutoFit = onToggleCellAutoFit,
             hoverPeekEnabled = hoverPeekEnabled,
             onToggleHoverPeek = onToggleHoverPeek,
+            calloutBadgeStyle = calloutBadgeStyle,
+            calloutBadgeSizePt = calloutBadgeSizePt,
+            onCalloutBadgeConfigChange = onCalloutBadgeConfigChange,
             onConfigChange = onUpdateBrushConfig,
             onSavePresetSlot = { slot, cfg ->
                 coroutineScope.launch { presetStore.savePreset(slot, cfg) }
@@ -5947,6 +6116,8 @@ private fun NotebookPageWorkspaceDialogs(
     createAndOpenNextPage: () -> Unit,
     deletePageSafely: (String) -> Unit,
     onExecuteAiFormatting: suspend (AiCopilotScope, AiFormattingMode) -> Result<String>,
+    canUndoLastAiFormat: Boolean = false,
+    onUndoLastAiFormat: (suspend () -> Result<String>)? = null,
     onPlotLatexFunction: (ActivePageBinding, PageObject.LatexObject) -> Unit,
     onGenerateToc: (() -> Unit)? = null,
     onShowLeftPageDrawerChange: (Boolean) -> Unit,
@@ -6029,7 +6200,9 @@ private fun NotebookPageWorkspaceDialogs(
             consentState = consentState,
             onOpenConsentSettings = onOpenConsentDialog,
             onFormatWithAi = onExecuteAiFormatting,
-            onDismiss = onDismissAiCopilot
+            onDismiss = onDismissAiCopilot,
+            canUndoLastAiFormat = canUndoLastAiFormat,
+            onUndoLastAiFormat = onUndoLastAiFormat
         )
     }
 

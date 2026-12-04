@@ -1,6 +1,7 @@
 package hu.bdev.stylusnote.ui.canvas
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -59,16 +61,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.withScale
+import androidx.core.graphics.withTranslation
 import hu.bdev.stylusnote.core.math.CanvasTransformMatrix
 import hu.bdev.stylusnote.core.math.DocRect
 import hu.bdev.stylusnote.domain.model.PageObject
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+data class CalloutOverlayItem(
+    val pageId: String,
+    val originXPt: Float,
+    val originYPt: Float,
+    val callout: PageObject.InkCalloutObject
+)
+
 /**
- * Renders interactive tap targets for collapsed [PageObject.InkCalloutObject] margin badges and,
- * when one callout is expanded, a floating multi-line handwritten ink editor card (closable via
- * ESC key or backdrop tap per UX Rule 11).
+ * Renders interactive tap & drag targets for collapsed [PageObject.InkCalloutObject] margin badges
+ * (including live dragged badge rendering across multi-page layouts) and, when one callout is
+ * expanded, a floating multi-line handwritten ink editor card (closable via ESC or backdrop tap).
  */
 @Composable
 fun InkCalloutOverlay(
@@ -83,21 +94,34 @@ fun InkCalloutOverlay(
     onCommitCallout: (before: PageObject.InkCalloutObject, after: PageObject.InkCalloutObject) -> Unit,
     onDeleteCallout: (String) -> Unit,
     onDismissEditor: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    calloutItems: List<CalloutOverlayItem> = emptyList(),
+    onDraggingCalloutChanged: (String?) -> Unit = {},
+    onMoveCallout: ((sourcePageId: String, callout: PageObject.InkCalloutObject, deltaXPt: Float, deltaYPt: Float) -> Unit)? = null,
+    onCommitCalloutInPage: ((pageId: String, before: PageObject.InkCalloutObject, after: PageObject.InkCalloutObject) -> Unit)? = null,
+    onDeleteCalloutInPage: ((pageId: String, calloutId: String) -> Unit)? = null
 ) {
     val density = LocalDensity.current
-    val editingObj = callouts.firstOrNull { it.id == activeCalloutId }
+    val resolvedItems = remember(calloutItems, callouts, pageOriginXPt, pageOriginYPt) {
+        if (calloutItems.isNotEmpty()) {
+            calloutItems
+        } else {
+            callouts.map { CalloutOverlayItem(pageId = "", originXPt = pageOriginXPt, originYPt = pageOriginYPt, callout = it) }
+        }
+    }
+    val editingItem = resolvedItems.firstOrNull { it.callout.id == activeCalloutId }
+    val latestOnDragChanged by rememberUpdatedState(onDraggingCalloutChanged)
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Draggable + tappable overlay badges aligned to each collapsed InkCalloutObject
-        for (callout in callouts) {
-            val latestCallout by rememberUpdatedState(callout)
+        for (item in resolvedItems) {
+            val callout = item.callout
+            val latestItem by rememberUpdatedState(item)
             val topLeft = transformMatrix.docToScreen(
-                pageOriginXPt + callout.bounds.leftPt,
-                pageOriginYPt + callout.bounds.topPt
+                item.originXPt + callout.bounds.leftPt,
+                item.originYPt + callout.bounds.topPt
             )
-            val wDp = with(density) { (callout.bounds.widthPt * transformMatrix.scale).coerceAtLeast(24f).toDp() }
-            val hDp = with(density) { (callout.bounds.heightPt * transformMatrix.scale).coerceAtLeast(22f).toDp() }
+            val wDp = with(density) { (callout.bounds.widthPt * transformMatrix.scale).coerceAtLeast(20f).toDp() }
+            val hDp = with(density) { (callout.bounds.heightPt * transformMatrix.scale).coerceAtLeast(20f).toDp() }
             var dragDeltaXPx by remember(callout.id, callout.bounds) { mutableFloatStateOf(0f) }
             var dragDeltaYPx by remember(callout.id, callout.bounds) { mutableFloatStateOf(0f) }
             var isDraggingBadge by remember(callout.id) { mutableStateOf(false) }
@@ -111,17 +135,6 @@ fun InkCalloutOverlay(
                         )
                     }
                     .size(width = wDp, height = hDp)
-                    .then(
-                        if (isDraggingBadge) {
-                            Modifier.border(
-                                2.dp,
-                                Color(callout.badgeColorArgb),
-                                RoundedCornerShape(8.dp)
-                            )
-                        } else {
-                            Modifier
-                        }
-                    )
                     .pointerInput(callout.id, transformMatrix.scale) {
                         val slop = viewConfiguration.touchSlop
                         awaitPointerEventScope {
@@ -146,6 +159,7 @@ fun InkCalloutOverlay(
                                     if (!movedPastSlop && hypot(totalDx.toDouble(), totalDy.toDouble()) > slop) {
                                         movedPastSlop = true
                                         isDraggingBadge = true
+                                        latestOnDragChanged(latestItem.callout.id)
                                     }
                                     if (movedPastSlop) {
                                         dragDeltaXPx = totalDx
@@ -157,42 +171,72 @@ fun InkCalloutOverlay(
                                     val curScale = transformMatrix.scale.coerceAtLeast(0.1f)
                                     val dxPt = totalDx / curScale
                                     val dyPt = totalDy / curScale
-                                    val cur = latestCallout
-                                    val nextBounds = DocRect(
-                                        leftPt = cur.bounds.leftPt + dxPt,
-                                        topPt = cur.bounds.topPt + dyPt,
-                                        rightPt = cur.bounds.rightPt + dxPt,
-                                        bottomPt = cur.bounds.bottomPt + dyPt
-                                    )
+                                    val cur = latestItem
                                     dragDeltaXPx = 0f
                                     dragDeltaYPx = 0f
                                     isDraggingBadge = false
-                                    onCommitCallout(cur, cur.copy(bounds = nextBounds))
+                                    latestOnDragChanged(null)
+                                    if (onMoveCallout != null) {
+                                        onMoveCallout(cur.pageId, cur.callout, dxPt, dyPt)
+                                    } else {
+                                        val nextBounds = DocRect(
+                                            leftPt = cur.callout.bounds.leftPt + dxPt,
+                                            topPt = cur.callout.bounds.topPt + dyPt,
+                                            rightPt = cur.callout.bounds.rightPt + dxPt,
+                                            bottomPt = cur.callout.bounds.bottomPt + dyPt
+                                        )
+                                        onCommitCallout(cur.callout, cur.callout.copy(bounds = nextBounds))
+                                    }
                                 } else {
                                     dragDeltaXPx = 0f
                                     dragDeltaYPx = 0f
                                     isDraggingBadge = false
-                                    onOpenCallout(latestCallout.id)
+                                    latestOnDragChanged(null)
+                                    onOpenCallout(latestItem.callout.id)
                                 }
                             }
                         }
                     }
                     .testTag("callout_badge_${callout.id}")
-            )
+            ) {
+                if (isDraggingBadge) {
+                    val curScale = transformMatrix.scale.coerceAtLeast(0.1f)
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val nc = drawContext.canvas.nativeCanvas
+                        nc.withScale(curScale, curScale) {
+                            nc.withTranslation(-callout.bounds.leftPt, -callout.bounds.topPt) {
+                                InkCalloutCanvasRenderer.drawBadge(
+                                    canvas = nc,
+                                    obj = callout,
+                                    isOledMode = isOledMode
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        if (editingObj != null) {
+        if (editingItem != null) {
             InkCalloutEditorDialogPanel(
-                callout = editingObj,
+                callout = editingItem.callout,
                 isOledMode = isOledMode,
                 onSaveAndClose = { updated ->
-                    if (updated != editingObj) {
-                        onCommitCallout(editingObj, updated)
+                    if (updated != editingItem.callout) {
+                        if (onCommitCalloutInPage != null && editingItem.pageId.isNotEmpty()) {
+                            onCommitCalloutInPage(editingItem.pageId, editingItem.callout, updated)
+                        } else {
+                            onCommitCallout(editingItem.callout, updated)
+                        }
                     }
                     onDismissEditor()
                 },
                 onDelete = {
-                    onDeleteCallout(editingObj.id)
+                    if (onDeleteCalloutInPage != null && editingItem.pageId.isNotEmpty()) {
+                        onDeleteCalloutInPage(editingItem.pageId, editingItem.callout.id)
+                    } else {
+                        onDeleteCallout(editingItem.callout.id)
+                    }
                     onDismissEditor()
                 }
             )
@@ -210,12 +254,14 @@ private fun InkCalloutEditorDialogPanel(
     var draftTitle by remember(callout.id) { mutableStateOf(callout.title) }
     var draftStrokes by remember(callout.id) { mutableStateOf(callout.strokes) }
     var activeInkColorArgb by remember(callout.id) { mutableIntStateOf(callout.badgeColorArgb) }
+    var activeBadgeStyle by remember(callout.id) { mutableStateOf(callout.badgeStyle) }
     var isEraserMode by remember(callout.id) { mutableStateOf(false) }
 
     val buildUpdated = {
         callout.copy(
             title = draftTitle.trim().ifEmpty { "Megjegyzés" },
             badgeColorArgb = activeInkColorArgb,
+            badgeStyle = activeBadgeStyle,
             strokes = draftStrokes
         )
     }
@@ -325,6 +371,38 @@ private fun InkCalloutEditorDialogPanel(
                             contentDescription = "Bezárás (ESC)",
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+
+                // Badge style selector row directly in callout editor
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PageObject.CalloutBadgeStyle.entries.forEach { styleOption ->
+                        val selected = activeBadgeStyle == styleOption
+                        Surface(
+                            onClick = { activeBadgeStyle = styleOption },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            },
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 0.75.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = styleOption.labelHu,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
 

@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import hu.bdev.stylusnote.domain.model.BrushConfig
 import hu.bdev.stylusnote.domain.model.BrushToolType
+import hu.bdev.stylusnote.domain.model.PageObject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlin.math.roundToInt
@@ -48,7 +49,9 @@ data class ToolDockPrefs(
     val cellAutoFitEnabled: Boolean = true,
     val hoverPeekEnabled: Boolean = true,
     val rightTabYFraction: Float = 0.5f,
-    val scratchpadTabVisible: Boolean = true
+    val scratchpadTabVisible: Boolean = true,
+    val calloutBadgeStyle: PageObject.CalloutBadgeStyle = PageObject.CalloutBadgeStyle.BUBBLE,
+    val calloutBadgeSizePt: Float = PageObject.InkCalloutObject.DEFAULT_BADGE_SIZE_PT
 )
 
 class ToolDockPreferencesStore(private val context: Context) {
@@ -69,7 +72,12 @@ class ToolDockPreferencesStore(private val context: Context) {
             cellAutoFitEnabled = prefs[KEY_CELL_AUTO_FIT_ENABLED] ?: true,
             hoverPeekEnabled = prefs[KEY_HOVER_PEEK_ENABLED] ?: true,
             rightTabYFraction = (prefs[KEY_RIGHT_TAB_Y_FRACTION] ?: 0.5f).coerceIn(0.08f, 0.92f),
-            scratchpadTabVisible = prefs[KEY_SCRATCHPAD_TAB_VISIBLE] ?: true
+            scratchpadTabVisible = prefs[KEY_SCRATCHPAD_TAB_VISIBLE] ?: true,
+            calloutBadgeStyle = prefs[KEY_CALLOUT_BADGE_STYLE]
+                ?.let { raw -> PageObject.CalloutBadgeStyle.entries.firstOrNull { it.name == raw } }
+                ?: PageObject.CalloutBadgeStyle.BUBBLE,
+            calloutBadgeSizePt = (prefs[KEY_CALLOUT_BADGE_SIZE_PT]
+                ?: PageObject.InkCalloutObject.DEFAULT_BADGE_SIZE_PT).coerceIn(18f, 34f)
         )
     }
 
@@ -90,6 +98,18 @@ class ToolDockPreferencesStore(private val context: Context) {
             prefs[KEY_HOVER_PEEK_ENABLED] = next.hoverPeekEnabled
             prefs[KEY_RIGHT_TAB_Y_FRACTION] = next.rightTabYFraction.coerceIn(0.08f, 0.92f)
             prefs[KEY_SCRATCHPAD_TAB_VISIBLE] = next.scratchpadTabVisible
+            prefs[KEY_CALLOUT_BADGE_STYLE] = next.calloutBadgeStyle.name
+            prefs[KEY_CALLOUT_BADGE_SIZE_PT] = next.calloutBadgeSizePt.coerceIn(18f, 34f)
+        }
+    }
+
+    suspend fun saveCalloutBadgeConfig(
+        style: PageObject.CalloutBadgeStyle,
+        sizePt: Float
+    ) {
+        context.toolDockDataStore.edit { prefs ->
+            prefs[KEY_CALLOUT_BADGE_STYLE] = style.name
+            prefs[KEY_CALLOUT_BADGE_SIZE_PT] = sizePt.coerceIn(18f, 34f)
         }
     }
 
@@ -162,6 +182,8 @@ class ToolDockPreferencesStore(private val context: Context) {
         private val KEY_HOVER_PEEK_ENABLED = booleanPreferencesKey("hover_peek_enabled_v1")
         private val KEY_RIGHT_TAB_Y_FRACTION = floatPreferencesKey("right_tab_y_fraction_v1")
         private val KEY_SCRATCHPAD_TAB_VISIBLE = booleanPreferencesKey("scratchpad_tab_visible_v1")
+        private val KEY_CALLOUT_BADGE_STYLE = stringPreferencesKey("callout_badge_style_v1")
+        private val KEY_CALLOUT_BADGE_SIZE_PT = floatPreferencesKey("callout_badge_size_pt_v1")
 
         fun defaultToolConfig(toolType: BrushToolType): BrushConfig = when (toolType) {
             BrushToolType.FOUNTAIN_PEN -> BrushConfig(

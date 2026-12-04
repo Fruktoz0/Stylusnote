@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -134,7 +135,7 @@ class CloudSyncUiAndDatabaseInstrumentedTest {
 
             composeRule.onNodeWithText("Felhőszinkron és Biztonsági Mentés").assertIsDisplayed()
             composeRule.onNodeWithText("Okos automata").assertIsDisplayed()
-            composeRule.onNodeWithText("Export (.zip)").assertIsDisplayed()
+            composeRule.onNodeWithText("Export (.zip)").performScrollTo().assertIsDisplayed()
 
             composeRule.onNodeWithContentDescription("Bezárás (ESC)").performClick()
             composeRule.onNodeWithText("Felhőszinkron és Biztonsági Mentés").assertDoesNotExist()

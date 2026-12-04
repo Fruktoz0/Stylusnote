@@ -8,9 +8,24 @@ import hu.bdev.stylusnote.core.math.ShapeRecognizer
 import hu.bdev.stylusnote.domain.model.PersistedStrokeRecord
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+
+/**
+ * Planned structured text block produced by whole-page Vision AI before de-overlapping reflow
+ * and font normalization are committed atomically to [CanvasStateHolder].
+ */
+data class FormattedTextLayoutBlock(
+    val bounds: DocRect,
+    val text: String,
+    val blockRole: String,
+    val canonicalColorArgb: Int,
+    val sourceStrokeIds: List<String>,
+    val originalStrokes: List<PersistedStrokeRecord>,
+    val fontSizePt: Float = 0f
+)
 
 /**
  * Pure-Kotlin geometry and coordinate-mapping helpers shared between AI page/lasso formatting
@@ -244,5 +259,113 @@ object HandwritingFormatGeometry {
             }
         }
         return out
+    }
+
+    /**
+     * Normalizes typographic scale across adjacent text blocks and pushes down vertically
+     * overlapping blocks in the same column (`overlapX > 25%` of narrower width) so AI-formatted
+     * text blocks never pile on top of each other.
+     */
+    fun resolveNonOverlappingTextBlocks(
+        blocks: List<FormattedTextLayoutBlock>,
+        verticalGapPt: Float = 8f
+    ): List<FormattedTextLayoutBlock> {
+        if (blocks.isEmpty()) return emptyList()
+
+        // 1. Estimate median body font size across non-heading blocks for visual consistency
+        val bodyEstimates = ArrayList<Float>(blocks.size)
+        for (b in blocks) {
+            if (b.blockRole != "heading") {
+                val lines = b.text.lines().size.coerceAtLeast(1)
+                val est = (b.bounds.heightPt / lines) * 0.68f
+                bodyEstimates.add(est.coerceIn(11f, 22f))
+            }
+        }
+        val medianBodyPt = if (bodyEstimates.isNotEmpty()) {
+            val sorted = bodyEstimates.sorted()
+            sorted[sorted.size / 2]
+        } else {
+            14f
+        }
+        val bodyFontPt = medianBodyPt.coerceIn(12f, 20f)
+        val headingFontPt = (bodyFontPt * 1.24f).coerceIn(15f, 26f)
+
+        val normalized = blocks.map { b ->
+            val cleanText = normalizeInlineArrowsAndBullets(b.text)
+            val resolvedFontPt = if (b.blockRole == "heading") headingFontPt else bodyFontPt
+            val effectiveWidth = max(b.bounds.widthPt, 96f)
+            val charWidthApprox = resolvedFontPt * 0.54f
+            val charsPerLine = max(12, (effectiveWidth / charWidthApprox).toInt())
+            var totalWrappedLines = 0
+            for (line in cleanText.lines()) {
+                val len = max(1, line.length)
+                totalWrappedLines += ceil(len.toFloat() / charsPerLine.toFloat()).toInt().coerceAtLeast(1)
+            }
+            val lineHeightPt = resolvedFontPt * 1.34f
+            val estimatedHeightPt = max(
+                b.bounds.heightPt,
+                totalWrappedLines * lineHeightPt + 8f
+            )
+            val adjustedBounds = DocRect(
+                leftPt = b.bounds.leftPt,
+                topPt = b.bounds.topPt,
+                rightPt = max(b.bounds.rightPt, b.bounds.leftPt + effectiveWidth),
+                bottomPt = b.bounds.topPt + estimatedHeightPt
+            )
+            b.copy(
+                bounds = adjustedBounds,
+                text = cleanText,
+                fontSizePt = resolvedFontPt
+            )
+        }.sortedWith(compareBy<FormattedTextLayoutBlock> { it.bounds.topPt }.thenBy { it.bounds.leftPt })
+
+        // 2. Push down lower blocks when they share horizontal column territory and collide vertically
+        val placed = ArrayList<FormattedTextLayoutBlock>(normalized.size)
+        for (cur in normalized) {
+            var candidate = cur
+            for (prev in placed) {
+                val overlapX = min(prev.bounds.rightPt, candidate.bounds.rightPt) -
+                    max(prev.bounds.leftPt, candidate.bounds.leftPt)
+                val minWidth = min(prev.bounds.widthPt, candidate.bounds.widthPt).coerceAtLeast(1f)
+                if (overlapX > minWidth * 0.25f) {
+                    val minAllowedTop = prev.bounds.bottomPt + verticalGapPt
+                    if (candidate.bounds.topPt < minAllowedTop) {
+                        val shiftY = minAllowedTop - candidate.bounds.topPt
+                        candidate = candidate.copy(
+                            bounds = DocRect(
+                                leftPt = candidate.bounds.leftPt,
+                                topPt = candidate.bounds.topPt + shiftY,
+                                rightPt = candidate.bounds.rightPt,
+                                bottomPt = candidate.bounds.bottomPt + shiftY
+                            )
+                        )
+                    }
+                }
+            }
+            placed.add(candidate)
+        }
+        return placed
+    }
+
+    /**
+     * Converts common ASCII arrows (`->`, `=>`, `<->`) and leading markdown bullets (`- `, `* `)
+     * into crisp Unicode symbols while preserving `# ` heading prefixes for renderer styling.
+     */
+    fun normalizeInlineArrowsAndBullets(rawText: String): String {
+        return rawText.lines().joinToString("\n") { rawLine ->
+            val trimmed = rawLine.trimEnd()
+            val arrowNormalized = trimmed
+                .replace("<->", "↔")
+                .replace("-->", "→")
+                .replace("->", "→")
+                .replace("=>", "⇒")
+                .replace("<-", "←")
+            val trimmedStart = arrowNormalized.trimStart()
+            when {
+                trimmedStart.startsWith("- ") -> "• " + trimmedStart.drop(2)
+                trimmedStart.startsWith("* ") -> "• " + trimmedStart.drop(2)
+                else -> arrowNormalized
+            }
+        }.trim()
     }
 }

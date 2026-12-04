@@ -91,6 +91,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import hu.bdev.stylusnote.domain.model.PageObject
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.datastore.core.DataStore
@@ -352,6 +353,9 @@ fun BrushSettingsPopover(
     onToggleCellAutoFit: (Boolean) -> Unit = {},
     hoverPeekEnabled: Boolean = true,
     onToggleHoverPeek: (Boolean) -> Unit = {},
+    calloutBadgeStyle: PageObject.CalloutBadgeStyle = PageObject.CalloutBadgeStyle.BUBBLE,
+    calloutBadgeSizePt: Float = PageObject.InkCalloutObject.DEFAULT_BADGE_SIZE_PT,
+    onCalloutBadgeConfigChange: (PageObject.CalloutBadgeStyle, Float) -> Unit = { _, _ -> },
     onConfigChange: (BrushConfig) -> Unit,
     onSavePresetSlot: (Int, BrushConfig) -> Unit,
     onApplyPreset: (BrushConfig) -> Unit,
@@ -1325,6 +1329,98 @@ fun BrushSettingsPopover(
                                             onCheckedChange = onToggleHoverPeek,
                                             modifier = Modifier.testTag("hover_peek_switch")
                                         )
+                                    }
+
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    )
+
+                                    Text(
+                                        text = "Margó-megjegyzés ikon",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        PageObject.CalloutBadgeStyle.entries.forEach { badgeOption ->
+                                            val selected = calloutBadgeStyle == badgeOption
+                                            Surface(
+                                                onClick = { onCalloutBadgeConfigChange(badgeOption, calloutBadgeSizePt) },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (selected) {
+                                                    surfacePalette.activePillBackground
+                                                } else {
+                                                    MaterialTheme.colorScheme.surface
+                                                },
+                                                border = BorderStroke(
+                                                    width = if (selected) 1.5.dp else 0.75.dp,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.outlineVariant
+                                                    }
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("callout_badge_style_${badgeOption.name}")
+                                            ) {
+                                                Text(
+                                                    text = badgeOption.labelHu,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    maxLines = 1,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(20f to "Kicsi", 24f to "Közepes", 28f to "Nagy").forEach { (szPt, label) ->
+                                            val selected = kotlin.math.abs(calloutBadgeSizePt - szPt) < 1.5f
+                                            Surface(
+                                                onClick = { onCalloutBadgeConfigChange(calloutBadgeStyle, szPt) },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (selected) {
+                                                    surfacePalette.activePillBackground
+                                                } else {
+                                                    MaterialTheme.colorScheme.surface
+                                                },
+                                                border = BorderStroke(
+                                                    width = if (selected) 1.5.dp else 0.75.dp,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.outlineVariant
+                                                    }
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("callout_badge_size_${szPt.toInt()}")
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
                                     }
 
                                     HorizontalDivider(

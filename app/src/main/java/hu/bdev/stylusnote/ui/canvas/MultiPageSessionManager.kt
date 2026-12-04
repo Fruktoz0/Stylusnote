@@ -487,6 +487,9 @@ class MultiPageSessionManager(
     val undoCoordinator = NotebookUndoCoordinator()
 
     @Volatile
+    var activeTransactionId: String? = null
+
+    @Volatile
     var currentPages: List<PageEntity> = emptyList()
         private set
 
@@ -766,7 +769,7 @@ class MultiPageSessionManager(
     private fun createPageRuntime(pageId: String): NotebookPageRuntime {
         val stateHolder = CanvasStateHolder().apply {
             onUndoActionPushed = { action ->
-                undoCoordinator.record(pageId, action)
+                undoCoordinator.record(pageId, action, transactionId = activeTransactionId)
             }
         }
         val pageDir = File(filesDir, "pages/$pageId")
