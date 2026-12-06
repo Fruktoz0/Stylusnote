@@ -262,6 +262,336 @@ object HandwritingFormatGeometry {
     }
 
     /**
+     * Strips inline `**bold**` Markdown pairs for plain-text consumers such as PDF export or search
+     * while leaving all actual words and symbols intact.
+     */
+    fun stripInlineBoldMarkers(text: String): String {
+        if (!text.contains("**")) return text
+        return INLINE_BOLD_REGEX.replace(text) { match -> match.groupValues[1] }
+    }
+
+    private val INLINE_BOLD_REGEX = Regex("""\*\*(.+?)\*\*""")
+
+    /**
+     * Pure-Kotlin conservative word-wrapping height estimator (used in JVM unit tests and as fallback
+     * when Android `StaticLayout` is unavailable), accounting for `# ` title (`1.32x`), `## `
+     * subheading (`1.16x`), paragraph spacing, and word-boundary line wrapping.
+     */
+    fun estimateRichTextHeightPt(
+        text: String,
+        widthPt: Float,
+        baseFontSizePt: Float
+    ): Float {
+        val safeWidth = max(48f, widthPt - 10f)
+        val lines = text.lines()
+        var totalHeight = 0f
+        for (idx in lines.indices) {
+            val rawLine = lines[idx]
+            if (rawLine.isBlank()) {
+                totalHeight += baseFontSizePt * 0.68f
+                continue
+            }
+            val (lineScale, widthFactor, visibleText) = when {
+                rawLine.startsWith("# ") -> Triple(1.32f, 0.62f, stripInlineBoldMarkers(rawLine.drop(2)))
+                rawLine.startsWith("## ") -> Triple(1.16f, 0.58f, stripInlineBoldMarkers(rawLine.drop(3)))
+                else -> Triple(1.0f, 0.54f, stripInlineBoldMarkers(rawLine))
+            }
+            val lineFontPt = baseFontSizePt * lineScale
+            val lineHeightPt = lineFontPt * 1.40f
+            val avgCharWidth = lineFontPt * widthFactor
+            val maxChars = max(8, (safeWidth / avgCharWidth).toInt())
+
+            var wrappedLines = 1
+            var col = 0
+            val words = visibleText.trim().split(WHITESPACE_REGEX)
+            for (word in words) {
+                if (word.isEmpty()) continue
+                val wordLen = word.length
+                if (col == 0) {
+                    if (wordLen > maxChars) {
+                        val extra = ceil((wordLen - maxChars).toFloat() / maxChars.toFloat()).toInt()
+                        wrappedLines += extra
+                        col = wordLen % maxChars
+                        if (col == 0) col = maxChars
+                    } else {
+                        col = wordLen
+                    }
+                } else if (col + 1 + wordLen <= maxChars) {
+                    col += 1 + wordLen
+                } else {
+                    wrappedLines++
+                    if (wordLen > maxChars) {
+                        val extra = ceil((wordLen - maxChars).toFloat() / maxChars.toFloat()).toInt()
+                        wrappedLines += extra
+                        col = wordLen % maxChars
+                        if (col == 0) col = maxChars
+                    } else {
+                        col = wordLen
+                    }
+                }
+            }
+            totalHeight += wrappedLines * lineHeightPt
+        }
+        return totalHeight + 14f
+    }
+
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+
+    /**
+     * Structural whole-page layout engine replacing fragmented micro-boxes with cohesive, aesthetic
+     * document-flow blocks strictly bounded within `[marginPt .. pageWidthPt - marginPt]` ×
+     * `[marginPt .. pageHeightPt - marginPt]`.
+     *
+     * - Merges sequential text blocks not separated by wide diagrams/formulas into a single clean
+     *   flowing document block with consistent margins, paragraph gaps, and single-tier base font
+     *   sizing (eliminating double heading magnification).
+     * - Prevents inter-block overlap and automatically fits dense pages inside page height by
+     *   shifting upward cleanly and stepping down `fontSizePt` (`14.5f -> 9.5f`) when needed so
+     *   text never spills between pages.
+     */
+    fun consolidateTextBlocksIntoDocumentFlow(
+        blocks: List<FormattedTextLayoutBlock>,
+        obstacles: List<DocRect> = emptyList(),
+        pageWidthPt: Float = 595f,
+        pageHeightPt: Float = 842f,
+        marginPt: Float = 36f,
+        verticalGapPt: Float = 12f,
+        measureTextHeightPt: ((text: String, widthPt: Float, baseFontSizePt: Float) -> Float)? = null
+    ): List<FormattedTextLayoutBlock> {
+        if (blocks.isEmpty()) return emptyList()
+
+        val safeMargin = marginPt.coerceIn(16f, min(pageWidthPt, pageHeightPt) * 0.2f)
+        val safePageLeft = safeMargin
+        val safePageRight = max(safePageLeft + 120f, pageWidthPt - safeMargin)
+        val safePageTop = safeMargin
+        val safePageBottom = max(safePageTop + 80f, pageHeightPt - safeMargin)
+
+        val sorted = blocks.sortedWith(
+            compareBy<FormattedTextLayoutBlock> { it.bounds.topPt }.thenBy { it.bounds.leftPt }
+        )
+
+        val measurer: (String, Float, Float) -> Float = measureTextHeightPt ?: { txt, w, pt ->
+            estimateRichTextHeightPt(txt, w, pt)
+        }
+
+        // Partition sorted blocks into vertical document sections only when a wide obstacle sits in between.
+        val wideVerticalObstacles = obstacles
+            .filter { it.widthPt >= pageWidthPt * 0.25f || it.heightPt >= 40f }
+            .sortedBy { it.topPt }
+
+        val sections = ArrayList<MutableList<FormattedTextLayoutBlock>>()
+        var currentSection = ArrayList<FormattedTextLayoutBlock>()
+        for (block in sorted) {
+            if (currentSection.isNotEmpty()) {
+                val prev = currentSection.last()
+                val prevMidY = (prev.bounds.topPt + prev.bounds.bottomPt) * 0.5f
+                val blockMidY = (block.bounds.topPt + block.bounds.bottomPt) * 0.5f
+                val separatedByObstacle = wideVerticalObstacles.any { obs ->
+                    val obsMidY = (obs.topPt + obs.bottomPt) * 0.5f
+                    val centeredOrWide = obs.widthPt > (safePageRight - safePageLeft) * 0.28f ||
+                        (obs.leftPt < safePageRight - 80f && obs.rightPt > safePageLeft + 80f)
+                    obsMidY > prevMidY &&
+                        obsMidY < blockMidY &&
+                        obs.bottomPt <= block.bounds.topPt + 16f &&
+                        obs.topPt >= prev.bounds.bottomPt - 16f &&
+                        centeredOrWide
+                }
+                if (separatedByObstacle) {
+                    sections.add(currentSection)
+                    currentSection = ArrayList()
+                }
+            }
+            currentSection.add(block)
+        }
+        if (currentSection.isNotEmpty()) {
+            sections.add(currentSection)
+        }
+
+        // Build one cohesive FormattedTextLayoutBlock per section, preserving all source strokes for 1-click Undo.
+        data class DraftSection(
+            val topOriginPt: Float,
+            val leftPt: Float,
+            val rightPt: Float,
+            val text: String,
+            val canonicalColorArgb: Int,
+            val sourceStrokeIds: List<String>,
+            val originalStrokes: List<PersistedStrokeRecord>
+        )
+
+        val drafts = sections.mapNotNull { group ->
+            val sb = StringBuilder()
+            val mergedIds = LinkedHashSet<String>()
+            val mergedStrokes = ArrayList<PersistedStrokeRecord>()
+            var minLeft = Float.POSITIVE_INFINITY
+            var minTop = Float.POSITIVE_INFINITY
+            var maxBottom = Float.NEGATIVE_INFINITY
+            var prevWasSingleListBlock = false
+
+            for (item in group) {
+                val role = item.blockRole.trim().lowercase()
+                val normalizedText = enforceRoleFormattingPrefix(
+                    normalizeInlineArrowsAndBullets(item.text),
+                    role
+                )
+                if (normalizedText.isBlank()) continue
+                val isListBlock = role == "list" || role == "bullet_list" || role == "numbered_list" ||
+                    normalizedText.startsWith("• ")
+                if (sb.isNotEmpty()) {
+                    if (prevWasSingleListBlock && isListBlock) {
+                        sb.append('\n')
+                    } else {
+                        sb.append("\n\n")
+                    }
+                }
+                sb.append(normalizedText)
+                prevWasSingleListBlock = isListBlock
+                mergedIds.addAll(item.sourceStrokeIds)
+                mergedStrokes.addAll(item.originalStrokes)
+                minLeft = min(minLeft, item.bounds.leftPt)
+                minTop = min(minTop, item.bounds.topPt)
+                maxBottom = max(maxBottom, item.bounds.bottomPt)
+            }
+            val mergedText = sb.toString().trim()
+            if (mergedText.isEmpty()) return@mapNotNull null
+
+            val sectionLeft = if (minLeft.isFinite()) {
+                minLeft.coerceIn(safePageLeft, max(safePageLeft, safePageRight - 200f))
+            } else {
+                safePageLeft
+            }
+            val snappedLeft = if (sectionLeft - safePageLeft <= 44f) safePageLeft else sectionLeft
+
+            // Respect side-by-side obstacles sharing the same vertical span without cramping full-page flow
+            var sectionRight = safePageRight
+            for (obs in obstacles) {
+                val verticalOverlap = min(maxBottom, obs.bottomPt) - max(minTop, obs.topPt)
+                if (verticalOverlap > 12f && obs.leftPt > snappedLeft + 140f) {
+                    sectionRight = min(sectionRight, obs.leftPt - 14f)
+                }
+            }
+            val resolvedRight = sectionRight.coerceIn(snappedLeft + 140f, safePageRight)
+            val resolvedTop = (if (minTop.isFinite()) minTop else safePageTop)
+                .coerceIn(safePageTop, max(safePageTop, safePageBottom - 36f))
+
+            DraftSection(
+                topOriginPt = resolvedTop,
+                leftPt = snappedLeft,
+                rightPt = resolvedRight,
+                text = mergedText,
+                canonicalColorArgb = group.first().canonicalColorArgb,
+                sourceStrokeIds = mergedIds.toList(),
+                originalStrokes = mergedStrokes
+            )
+        }
+        if (drafts.isEmpty()) return emptyList()
+
+        // Try base body font sizes from aesthetic 14.5pt down to compact 9.5pt until entire page fits inside safePageBottom.
+        val fontCandidates = floatArrayOf(14.5f, 13.5f, 12.5f, 11.5f, 10.5f, 9.5f)
+        var bestResult: List<FormattedTextLayoutBlock>? = null
+
+        for (candidateFontPt in fontCandidates) {
+            val placed = ArrayList<FormattedTextLayoutBlock>(drafts.size)
+            for (draft in drafts) {
+                val widthPt = (draft.rightPt - draft.leftPt).coerceAtLeast(120f)
+                val measuredHeight = measurer(draft.text, widthPt, candidateFontPt).coerceAtLeast(24f)
+                var top = draft.topOriginPt.coerceAtLeast(safePageTop)
+
+                // Push past any previous section
+                placed.lastOrNull()?.let { prev ->
+                    val minAllowedTop = prev.bounds.bottomPt + verticalGapPt
+                    if (top < minAllowedTop) top = minAllowedTop
+                }
+
+                // Push past any overlapping wide obstacle that precedes this section
+                for (obs in obstacles) {
+                    val horizontalOverlap = min(obs.rightPt, draft.rightPt) - max(obs.leftPt, draft.leftPt)
+                    if (horizontalOverlap > 24f && top < obs.bottomPt + verticalGapPt && top + measuredHeight > obs.topPt) {
+                        if (obs.topPt >= top + 28f) {
+                            // Obstacle sits below start: leave as-is unless colliding heavily
+                        } else {
+                            top = max(top, obs.bottomPt + verticalGapPt)
+                        }
+                    }
+                }
+
+                placed.add(
+                    FormattedTextLayoutBlock(
+                        bounds = DocRect(
+                            leftPt = draft.leftPt,
+                            topPt = top,
+                            rightPt = draft.rightPt,
+                            bottomPt = top + measuredHeight
+                        ),
+                        text = draft.text,
+                        blockRole = "document",
+                        canonicalColorArgb = draft.canonicalColorArgb,
+                        sourceStrokeIds = draft.sourceStrokeIds,
+                        originalStrokes = draft.originalStrokes,
+                        fontSizePt = candidateFontPt
+                    )
+                )
+            }
+
+            // If overflowed page bottom, compactly pull blocks upward toward safePageTop
+            val overflowPt = (placed.last().bounds.bottomPt - safePageBottom).coerceAtLeast(0f)
+            if (overflowPt > 0f && obstacles.isEmpty()) {
+                val maxPossiblePull = (placed.first().bounds.topPt - safePageTop).coerceAtLeast(0f)
+                val actualPull = min(overflowPt, maxPossiblePull)
+                if (actualPull > 0f) {
+                    for (i in placed.indices) {
+                        val b = placed[i].bounds
+                        placed[i] = placed[i].copy(
+                            bounds = DocRect(b.leftPt, b.topPt - actualPull, b.rightPt, b.bottomPt - actualPull)
+                        )
+                    }
+                }
+            }
+
+            bestResult = placed
+            if (placed.last().bounds.bottomPt <= safePageBottom + 0.5f) {
+                break
+            }
+        }
+
+        // Final hard invariant clamp so no block can ever leak beyond page bounds or between pages.
+        val finalPlaced = bestResult ?: return emptyList()
+        return finalPlaced.map { block ->
+            val clampedTop = block.bounds.topPt.coerceIn(safePageTop, max(safePageTop, safePageBottom - 24f))
+            val clampedBottom = block.bounds.bottomPt.coerceIn(clampedTop + 20f, safePageBottom)
+            val clampedLeft = block.bounds.leftPt.coerceIn(safePageLeft, max(safePageLeft, safePageRight - 64f))
+            val clampedRight = block.bounds.rightPt.coerceIn(clampedLeft + 64f, safePageRight)
+            block.copy(
+                bounds = DocRect(
+                    leftPt = clampedLeft,
+                    topPt = clampedTop,
+                    rightPt = clampedRight,
+                    bottomPt = clampedBottom
+                )
+            )
+        }
+    }
+
+    /**
+     * Clamps an arbitrary [DocRect] (e.g. formula or snapped geometric shape) strictly inside the
+     * target page bounds so no AI-generated object spills into inter-page gaps.
+     */
+    fun clampRectWithinPage(
+        rect: DocRect,
+        pageWidthPt: Float,
+        pageHeightPt: Float,
+        marginPt: Float = 20f
+    ): DocRect {
+        val safeMargin = marginPt.coerceIn(8f, min(pageWidthPt, pageHeightPt) * 0.15f)
+        val maxW = (pageWidthPt - 2f * safeMargin).coerceAtLeast(16f)
+        val maxH = (pageHeightPt - 2f * safeMargin).coerceAtLeast(16f)
+        val w = rect.widthPt.coerceIn(8f, maxW)
+        val h = rect.heightPt.coerceIn(8f, maxH)
+        val left = rect.leftPt.coerceIn(safeMargin, pageWidthPt - safeMargin - w)
+        val top = rect.topPt.coerceIn(safeMargin, pageHeightPt - safeMargin - h)
+        return DocRect(leftPt = left, topPt = top, rightPt = left + w, bottomPt = top + h)
+    }
+
+    /**
      * Attaches tiny leftover unconsumed ink strokes (e.g. detached Hungarian diacritics, `i`/`j`
      * dots, punctuation, or short crossbars <= 28 pt) within [maxDistancePt] of any recognized
      * text block into that text block's `sourceStrokeIds` and `originalStrokes` so stray marks

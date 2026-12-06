@@ -182,4 +182,95 @@ class HandwritingFormatGeometryTest {
         assertTrue(laidOut[1].bounds.topPt >= laidOut[0].bounds.bottomPt + 10f - 0.01f)
         assertTrue(laidOut[1].text.contains("→ okozat"))
     }
+
+    @Test
+    fun consolidateTextBlocksMergesProseAndEnforcesStrictPageBoundsAndAutoFit() {
+        val rawBlocks = listOf(
+            FormattedTextLayoutBlock(
+                bounds = DocRect(48f, 520f, 340f, 560f),
+                text = "Bevezetés a témába",
+                blockRole = "title",
+                canonicalColorArgb = 0xFF1E293B.toInt(),
+                sourceStrokeIds = listOf("s1"),
+                originalStrokes = emptyList()
+            ),
+            FormattedTextLayoutBlock(
+                bounds = DocRect(65f, 575f, 410f, 640f),
+                text = "Első **fontos** gondolatmenet ok -> következmény.",
+                blockRole = "paragraph",
+                canonicalColorArgb = 0xFF1E293B.toInt(),
+                sourceStrokeIds = listOf("s2"),
+                originalStrokes = emptyList()
+            ),
+            FormattedTextLayoutBlock(
+                bounds = DocRect(58f, 790f, 450f, 895f),
+                text = List(18) { idx -> "- Pont #${idx + 1}: részletes magyarázat és következmény -> összefüggés." }
+                    .joinToString("\n"),
+                blockRole = "bullet_list",
+                canonicalColorArgb = 0xFF1E293B.toInt(),
+                sourceStrokeIds = listOf("s3", "s4"),
+                originalStrokes = emptyList()
+            )
+        )
+
+        val consolidated = HandwritingFormatGeometry.consolidateTextBlocksIntoDocumentFlow(
+            blocks = rawBlocks,
+            obstacles = emptyList(),
+            pageWidthPt = 595f,
+            pageHeightPt = 842f,
+            marginPt = 36f
+        )
+
+        // Sequential prose on a diagram-free page collapses into ONE unified cohesive document block
+        assertEquals(1, consolidated.size)
+        val doc = consolidated.first()
+        assertEquals(listOf("s1", "s2", "s3", "s4"), doc.sourceStrokeIds)
+        // Strict page-bounds invariant: never spills past bottom margin (842 - 36 = 806) or between pages!
+        assertTrue(doc.bounds.topPt >= 36f - 0.01f)
+        assertTrue(doc.bounds.bottomPt <= 842f - 36f + 0.01f)
+        assertTrue(doc.bounds.leftPt >= 36f - 0.01f)
+        assertTrue(doc.bounds.rightPt <= 595f - 36f + 0.01f)
+        // Base font size auto-fits cleanly below 14.5pt to keep dense text on page
+        assertTrue(doc.fontSizePt <= 14.5f && doc.fontSizePt >= 9.5f)
+        assertTrue(doc.text.startsWith("# Bevezetés a témába"))
+        assertTrue(doc.text.contains("• Pont #1: részletes magyarázat"))
+        assertTrue(doc.text.contains("→ következmény."))
+        assertEquals("fontos kifejezés", HandwritingFormatGeometry.stripInlineBoldMarkers("**fontos** kifejezés"))
+    }
+
+    @Test
+    fun consolidateTextBlocksSplitsAroundMidPageObstacleWithoutOverlap() {
+        val blocks = listOf(
+            FormattedTextLayoutBlock(
+                bounds = DocRect(40f, 50f, 520f, 110f),
+                text = "Felső bekezdés.",
+                blockRole = "paragraph",
+                canonicalColorArgb = 0xFF1E293B.toInt(),
+                sourceStrokeIds = listOf("top"),
+                originalStrokes = emptyList()
+            ),
+            FormattedTextLayoutBlock(
+                bounds = DocRect(40f, 340f, 520f, 410f),
+                text = "Alsó magyarázat.",
+                blockRole = "paragraph",
+                canonicalColorArgb = 0xFF1E293B.toInt(),
+                sourceStrokeIds = listOf("bottom"),
+                originalStrokes = emptyList()
+            )
+        )
+        val midObstacle = DocRect(120f, 160f, 460f, 300f)
+
+        val consolidated = HandwritingFormatGeometry.consolidateTextBlocksIntoDocumentFlow(
+            blocks = blocks,
+            obstacles = listOf(midObstacle),
+            pageWidthPt = 595f,
+            pageHeightPt = 842f,
+            marginPt = 36f
+        )
+
+        assertEquals(2, consolidated.size)
+        assertTrue(consolidated[0].bounds.bottomPt <= midObstacle.topPt + 1f)
+        assertTrue(consolidated[1].bounds.topPt >= midObstacle.bottomPt)
+        assertTrue(consolidated[1].bounds.bottomPt <= 842f - 36f + 0.01f)
+    }
 }

@@ -3738,6 +3738,7 @@ private fun NotebookPagePane(
         formatText: Boolean
     ): hu.bdev.stylusnote.ui.canvas.PageFormatSummary {
         val strokes = persistedStrokesFrom(holder)
+        val pageDims = paperConfig.pageDimensions
         val res = if (onlyUnformattedOcr) {
             HandwritingToLatexConverter.formatUnformattedStrokesInPage(
                 pageStrokes = strokes,
@@ -3745,7 +3746,9 @@ private fun NotebookPagePane(
                 ocrLanguage = notebookOcrLanguage,
                 geminiClient = geminiClient,
                 canvasStateHolder = holder,
-                journalSink = journal
+                journalSink = journal,
+                pageWidthPt = pageDims.widthPt,
+                pageHeightPt = pageDims.heightPt
             )
         } else {
             HandwritingToLatexConverter.formatPageStrokesStructured(
@@ -3755,7 +3758,9 @@ private fun NotebookPagePane(
                 canvasStateHolder = holder,
                 journalSink = journal,
                 context = context,
-                ocrLanguage = notebookOcrLanguage
+                ocrLanguage = notebookOcrLanguage,
+                pageWidthPt = pageDims.widthPt,
+                pageHeightPt = pageDims.heightPt
             )
         }
         val summary = res.getOrThrow()

@@ -6,6 +6,14 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -762,7 +770,9 @@ object HandwritingToLatexConverter {
         journalSink: StrokeJournal? = null,
         context: Context? = null,
         startingZOrder: Long = 1_000_000L,
-        ocrLanguage: OcrLanguageTag = OcrLanguageTag.HUNGARIAN
+        ocrLanguage: OcrLanguageTag = OcrLanguageTag.HUNGARIAN,
+        pageWidthPt: Float = 595f,
+        pageHeightPt: Float = 842f
     ): Result<PageFormatSummary> = runCatching {
         if (pageStrokes.isEmpty()) {
             return@runCatching PageFormatSummary(0, 0, 0)
@@ -776,7 +786,9 @@ object HandwritingToLatexConverter {
             canvasStateHolder = canvasStateHolder,
             journalSink = journalSink,
             context = context,
-            startingZOrder = startingZOrder
+            startingZOrder = startingZOrder,
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt
         )
     }
 
@@ -792,7 +804,9 @@ object HandwritingToLatexConverter {
         geminiClient: GeminiClient,
         canvasStateHolder: CanvasStateHolder? = null,
         journalSink: StrokeJournal? = null,
-        startingZOrder: Long = 1_000_000L
+        startingZOrder: Long = 1_000_000L,
+        pageWidthPt: Float = 595f,
+        pageHeightPt: Float = 842f
     ): Result<PageFormatSummary> = runCatching {
         val formattedObjects = existingObjects.filter {
             it is PageObject.FormattedTextObject || it is PageObject.LatexObject
@@ -829,7 +843,9 @@ object HandwritingToLatexConverter {
             canvasStateHolder = canvasStateHolder,
             journalSink = journalSink,
             context = null,
-            startingZOrder = startingZOrder
+            startingZOrder = startingZOrder,
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt
         )
     }
 
@@ -900,7 +916,9 @@ object HandwritingToLatexConverter {
         canvasStateHolder: CanvasStateHolder?,
         journalSink: StrokeJournal?,
         context: Context?,
-        startingZOrder: Long
+        startingZOrder: Long,
+        pageWidthPt: Float = 595f,
+        pageHeightPt: Float = 842f
     ): PageFormatSummary {
         val frame = computeStrokeCanvasFrame(targetStrokes)
         val edgePx = maxOf(GeminiClient.PAGE_FORMAT_IMAGE_EDGE_PX, STRUCTURED_PAGE_FORMAT_EDGE_PX)
@@ -918,15 +936,14 @@ object HandwritingToLatexConverter {
             textOnlyOcr ->
                 "Az oldalon látható kézzel írott szövegeket írd át pontosan ${ocrLanguage.displayName} (${ocrLanguage.bcp47Tag}) nyelven, " +
                     "kizárólag `text` elemekként, szigorú fentről lefelé, balról jobbra haladó olvasási sorrendben! " +
-                    "Egy bekezdés egymás alatti sorait fűzd össze egyetlen összefüggő szöveggé (felesleges sorvégi tördelés nélkül), " +
-                    "felsorolásnál minden tétel új sorba kerüljön (`• ` vagy `1. ` prefixszel), és a rajzolt ábrákat/kereteket hagyd figyelmen kívül! "
+                    "A folyamatos prózai részeket vond össze összefüggő bekezdésekbe (`\\n\\n` elválasztással), a felsorolásokat `• ` vagy `1. ` formátumban add meg, " +
+                    "és a rajzolt ábrákat/kereteket hagyd figyelmen kívül! "
             formatText ->
-                "KÖTELEZŐ SZABÁLYOK — olvasd át és értelmezd az EGÉSZ oldalt egységes dokumentumként (${ocrLanguage.displayName} / ${ocrLanguage.bcp47Tag} nyelven), " +
-                    "majd szigorú fentről lefelé / balról jobbra olvasási sorrendben add vissza az elemeket! " +
-                    "1) SZÖVEG ÖSSZEVONÁS: Soha ne darabolj szét egy mondatot vagy bekezdést külön dobozokba! Az egy bekezdéshez tartozó egymás alatti kézírott sorokat fűzd egybe EGYETLEN összefüggő szöveggé (ne tördeld meg mondat közben `\\n`-nel). " +
-                    "2) SZERKEZETI SZEREP (`blockRole`): jelöld pontosan: `\"title\"` (főcím, szövege `# ...`), `\"heading\"` (alcím, szövege `## ...`), `\"paragraph\"` (folyószöveg), `\"bullet_list\"` (felsorolás, minden pont új sorban `• ...`), vagy `\"numbered_list\"` (`1. ...`, `2. ...`). " +
-                    "3) NYILAK ÉS ÉKEZETEK: A szöveges gondolatmenetben lévő ok-okozati/folyamatnyilakat alakítsd egységesen `→`, `⇒` vagy `↔` jelre. A magyar ékezeteket (`á, é, í, ó, ö, ő, ú, ü, ű`) pontosan rekonstruáld a teljes szövegösszefüggésből! " +
-                    "4) KÉPLETEK ÉS ÁBRÁK: Csak valódi matematikai képleteket adj vissza `formula` (LaTeX), és csak önálló geometriai ábrákat/diagram-nyilakat/kereteket `shape` elemként! "
+                "KÖTELEZŐ DOKUMENTUM-SZERKESZTÉSI SZABÁLYOK — értelmezd az EGÉSZ oldalt egységes, esztétikus dokumentumként (${ocrLanguage.displayName} / ${ocrLanguage.bcp47Tag} nyelven): " +
+                    "1) EGYSÉGES SZÖVEGFOLYAM: Ha a lapon nincsenek önálló ábrák/képletek, lehetőleg EGYETLEN (vagy legfeljebb kevés logikai) koherens `text` elemet adj vissza fentről lefelé olvasási sorrendben, benne jól tagolt Markdown struktúrával (`\\n\\n` a bekezdések között, mondaton belüli önkényes sortörés NÉLKÜL). Csak akkor bontsd több `text` elemre, ha egy önálló `formula` vagy `shape` ábra kettéválasztja a lapot! " +
+                    "2) ESZTÉTIKUS STRUKTÚRA: Használj `# Főcím` jelölést a lap címéhez (`blockRole: \"title\"`), `## Alcím` jelölést a szekciókhoz (`\"heading\"`), `• ` pontokat listákhoz (`\"bullet_list\"`), `1. ` / `2. ` sorszámot számozott listákhoz (`\"numbered_list\"`), `**félkövér**` kiemelést a legfontosabb fogalmakra/definíciókra, és `→`, `⇒`, `↔` jeleket a gondolatmeneten belüli nyilakra. " +
+                    "3) PONTOS MAGYAR HELYESÍRÁS: A szövegösszefüggésből pontosan pótold a magyar ékezeteket (`á, é, í, ó, ö, ő, ú, ü, ű`) és javítsd a kézírásos elírásokat; a firkákat (`scribble`) hagyd ki! " +
+                    "4) KÉPLETEK ÉS ÁBRÁK: Csak önálló matematikai képleteket adj vissza `formula` (LaTeX), és csak önálló geometriai ábrákat/diagram-nyilakat/kereteket `shape` elemként! "
             else ->
                 "Az oldalon kizárólag a `formula` (matematikai képletek LaTeX-ben) és `shape` (ábrák, nyilak, téglalapok, körök, háromszögek, vonalak) elemeket add vissza; " +
                     "a sima kézírott folyószöveget hagyd figyelmen kívül! "
@@ -1050,12 +1067,18 @@ object HandwritingToLatexConverter {
                     val validation = LatexSyntaxValidator.validate(rawLatex, context)
                     if (validation.isValid) {
                         val zOrder = canvasStateHolder?.allocateObjectZOrder() ?: (++nextZ)
+                        val clampedBounds = HandwritingFormatGeometry.clampRectWithinPage(
+                            rect = tightBounds,
+                            pageWidthPt = pageWidthPt,
+                            pageHeightPt = pageHeightPt,
+                            marginPt = 24f
+                        )
                         val obj = PageObject.LatexObject(
                             id = java.util.UUID.randomUUID().toString(),
                             zOrder = zOrder,
-                            bounds = tightBounds,
+                            bounds = clampedBounds,
                             latexSource = validation.normalizedLatex,
-                            fontSizePt = (tightBounds.heightPt * 0.65f).coerceIn(14f, 42f),
+                            fontSizePt = (clampedBounds.heightPt * 0.65f).coerceIn(14f, 42f),
                             canonicalColorArgb = canonicalColor,
                             sourceStrokeIds = targetIds,
                             originalStrokes = activeGroupStrokes
@@ -1073,7 +1096,12 @@ object HandwritingToLatexConverter {
                         val blockRole = item.optString("blockRole").trim().lowercase()
                         plannedTextBlocks.add(
                             FormattedTextLayoutBlock(
-                                bounds = tightBounds,
+                                bounds = HandwritingFormatGeometry.clampRectWithinPage(
+                                    rect = tightBounds,
+                                    pageWidthPt = pageWidthPt,
+                                    pageHeightPt = pageHeightPt,
+                                    marginPt = 24f
+                                ),
                                 text = textVal,
                                 blockRole = blockRole,
                                 canonicalColorArgb = canonicalColor,
@@ -1088,16 +1116,52 @@ object HandwritingToLatexConverter {
             }
         }
 
-        val blocksWithOrphans = HandwritingFormatGeometry.attachOrphanStrokesToTextBlocks(
-            textBlocks = plannedTextBlocks,
-            allStrokes = targetStrokes,
-            alreadyConsumedIds = consumedStrokeIds
-        )
-        blocksWithOrphans.forEach { block -> plannedRemovedIds.addAll(block.sourceStrokeIds) }
-        val resolvedTextBlocks = HandwritingFormatGeometry.resolveNonOverlappingTextBlocks(
-            blocks = blocksWithOrphans,
-            verticalGapPt = 10f,
-            contentFrameRightPt = frame.rightPt
+        val blocksAfterOrphans = if (
+            formatText &&
+            !textOnlyOcr &&
+            plannedFormulaObjects.isEmpty() &&
+            plannedSnappedShapes.isEmpty() &&
+            plannedTextBlocks.isNotEmpty()
+        ) {
+            // Pure-prose page: sweep any leftover unconsumed non-highlighter ink marks into the unified
+            // document's Undo archive so no stray dots or partial letters linger beneath clean text.
+            val leftoverStrokes = targetStrokes.filter { s ->
+                s.layer != StrokeLayerType.HIGHLIGHTER && !consumedStrokeIds.contains(s.id)
+            }
+            if (leftoverStrokes.isNotEmpty()) {
+                val extraIds = leftoverStrokes.map { it.id }
+                consumedStrokeIds.addAll(extraIds)
+                val first = plannedTextBlocks.first()
+                listOf(
+                    first.copy(
+                        sourceStrokeIds = first.sourceStrokeIds + extraIds,
+                        originalStrokes = first.originalStrokes + leftoverStrokes
+                    )
+                ) + plannedTextBlocks.drop(1)
+            } else {
+                plannedTextBlocks
+            }
+        } else {
+            HandwritingFormatGeometry.attachOrphanStrokesToTextBlocks(
+                textBlocks = plannedTextBlocks,
+                allStrokes = targetStrokes,
+                alreadyConsumedIds = consumedStrokeIds
+            )
+        }
+        blocksAfterOrphans.forEach { block -> plannedRemovedIds.addAll(block.sourceStrokeIds) }
+
+        val obstacleRects = ArrayList<DocRect>(plannedFormulaObjects.size + plannedSnappedShapes.size).apply {
+            plannedFormulaObjects.forEach { add(it.bounds) }
+            plannedSnappedShapes.forEach { (entry, _) -> add(entry.bounds) }
+        }
+        val resolvedTextBlocks = HandwritingFormatGeometry.consolidateTextBlocksIntoDocumentFlow(
+            blocks = blocksAfterOrphans,
+            obstacles = obstacleRects,
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+            marginPt = 36f,
+            verticalGapPt = 12f,
+            measureTextHeightPt = ::measureFormattedDocumentHeightPt
         )
         val allPlannedObjects = ArrayList<PageObject>(resolvedTextBlocks.size + plannedFormulaObjects.size).apply {
             addAll(plannedFormulaObjects)
@@ -1165,6 +1229,49 @@ object HandwritingToLatexConverter {
         val originX = minX - 12f
         val originY = minY - 12f
         return DocRect(originX, originY, originX + docW, originY + docH)
+    }
+
+    private fun measureFormattedDocumentHeightPt(
+        text: String,
+        widthPt: Float,
+        baseFontSizePt: Float
+    ): Float = runCatching {
+        val safeWidth = max(48f, widthPt - 10f).roundToInt()
+        val ssb = SpannableStringBuilder()
+        val normalized = HandwritingFormatGeometry.normalizeInlineArrowsAndBullets(text)
+        val lines = normalized.lines()
+        lines.forEachIndexed { idx, rawLine ->
+            if (idx > 0) ssb.append('\n')
+            val start = ssb.length
+            when {
+                rawLine.startsWith("## ") -> {
+                    val body = HandwritingFormatGeometry.stripInlineBoldMarkers(rawLine.drop(3))
+                    ssb.append(body)
+                    ssb.setSpan(RelativeSizeSpan(1.16f), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    ssb.setSpan(StyleSpan(Typeface.BOLD), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                rawLine.startsWith("# ") -> {
+                    val body = HandwritingFormatGeometry.stripInlineBoldMarkers(rawLine.drop(2))
+                    ssb.append(body)
+                    ssb.setSpan(RelativeSizeSpan(1.32f), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    ssb.setSpan(StyleSpan(Typeface.BOLD), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                else -> ssb.append(HandwritingFormatGeometry.stripInlineBoldMarkers(rawLine))
+            }
+        }
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.SANS_SERIF
+            textSize = baseFontSizePt.coerceIn(9f, 48f)
+        }
+        val layout = StaticLayout.Builder
+            .obtain(ssb, 0, ssb.length, paint, safeWidth)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(0f, 1.38f)
+            .setIncludePad(false)
+            .build()
+        layout.height.toFloat() + 14f
+    }.getOrElse {
+        HandwritingFormatGeometry.estimateRichTextHeightPt(text, widthPt, baseFontSizePt)
     }
 
     private fun buildFormattedTextObject(
@@ -2481,34 +2588,57 @@ private fun FormattedTextOverlayNode(
     val scaledFontSp = with(density) {
         (textObject.fontSizePt * scale).coerceAtLeast(8f).toSp()
     }
-    val styledText = remember(textObject.text, scaledFontSp) {
+    val accentColor = MaterialTheme.colorScheme.primary
+    val baseTextColor = Color(effectiveColorArgb)
+    val styledText = remember(textObject.text, scaledFontSp, accentColor, baseTextColor) {
         val normalized = HandwritingFormatGeometry.normalizeInlineArrowsAndBullets(textObject.text)
         buildAnnotatedString {
             val lines = normalized.lines()
             lines.forEachIndexed { idx, line ->
                 if (idx > 0) append("\n")
+                val trimmedStart = line.trimStart()
                 when {
-                    line.startsWith("## ") -> {
+                    trimmedStart.startsWith("## ") -> {
+                        val content = HandwritingFormatGeometry.stripInlineBoldMarkers(trimmedStart.drop(3))
                         withStyle(
                             SpanStyle(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = scaledFontSp * 1.12f
+                                fontSize = scaledFontSp * 1.16f,
+                                color = baseTextColor
                             )
                         ) {
-                            append(line.drop(3))
+                            append(content)
                         }
                     }
-                    line.startsWith("# ") -> {
+                    trimmedStart.startsWith("# ") -> {
+                        val content = HandwritingFormatGeometry.stripInlineBoldMarkers(trimmedStart.drop(2))
                         withStyle(
                             SpanStyle(
                                 fontWeight = FontWeight.Bold,
-                                fontSize = scaledFontSp * 1.24f
+                                fontSize = scaledFontSp * 1.32f,
+                                color = accentColor
                             )
                         ) {
-                            append(line.drop(2))
+                            append(content)
                         }
                     }
-                    else -> append(line)
+                    trimmedStart.startsWith("• ") -> {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = accentColor)) {
+                            append("  • ")
+                        }
+                        appendStyledInlineSegments(trimmedStart.drop(2), accentColor)
+                    }
+                    else -> {
+                        val numbered = NUMBERED_LIST_PREFIX_REGEX.matchEntire(trimmedStart)
+                        if (numbered != null) {
+                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = accentColor)) {
+                                append("  ${numbered.groupValues[1]} ")
+                            }
+                            appendStyledInlineSegments(numbered.groupValues[2], accentColor)
+                        } else {
+                            appendStyledInlineSegments(line, accentColor)
+                        }
+                    }
                 }
             }
         }
@@ -2517,6 +2647,7 @@ private fun FormattedTextOverlayNode(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .then(
                 if (isSelected) {
                     Modifier.border(
@@ -2528,7 +2659,7 @@ private fun FormattedTextOverlayNode(
                     Modifier
                 }
             )
-            .padding(2.dp)
+            .padding(horizontal = 4.dp, vertical = 3.dp)
             .graphicsLayer {
                 if (abs(textObject.rotationRadians) > 1e-4f) {
                     rotationZ = (textObject.rotationRadians * 180.0 / PI).toFloat()
@@ -2538,11 +2669,40 @@ private fun FormattedTextOverlayNode(
     ) {
         Text(
             text = styledText,
-            color = Color(effectiveColorArgb),
+            color = baseTextColor,
             fontFamily = FontFamily.SansSerif,
             fontSize = scaledFontSp,
-            lineHeight = scaledFontSp * 1.32f
+            lineHeight = scaledFontSp * 1.38f
         )
+    }
+}
+
+private val NUMBERED_LIST_PREFIX_REGEX = Regex("""^(\d+\.)\s+(.*)$""")
+private val INLINE_BOLD_AND_ARROW_REGEX = Regex("""(\*\*[^*]+?\*\*|→|⇒|↔)""")
+
+private fun androidx.compose.ui.text.AnnotatedString.Builder.appendStyledInlineSegments(
+    raw: String,
+    accentColor: Color
+) {
+    var cursor = 0
+    for (match in INLINE_BOLD_AND_ARROW_REGEX.findAll(raw)) {
+        if (match.range.first > cursor) {
+            append(raw.substring(cursor, match.range.first))
+        }
+        val token = match.value
+        if (token.startsWith("**") && token.endsWith("**") && token.length >= 4) {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                append(token.substring(2, token.length - 2))
+            }
+        } else {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = accentColor)) {
+                append(token)
+            }
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < raw.length) {
+        append(raw.substring(cursor))
     }
 }
 

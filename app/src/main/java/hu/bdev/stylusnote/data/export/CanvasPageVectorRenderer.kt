@@ -247,10 +247,12 @@ object CanvasPageVectorRenderer {
                     .normalizeInlineArrowsAndBullets(obj.text)
                     .lines()
                     .joinToString("\n") { line ->
+                        val clean = hu.bdev.stylusnote.core.ai.HandwritingFormatGeometry
+                            .stripInlineBoldMarkers(line)
                         when {
-                            line.startsWith("## ") -> line.drop(3)
-                            line.startsWith("# ") -> line.drop(2)
-                            else -> line
+                            clean.startsWith("## ") -> clean.drop(3)
+                            clean.startsWith("# ") -> clean.drop(2)
+                            else -> clean
                         }
                     }
                 val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
