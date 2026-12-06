@@ -8,6 +8,7 @@ import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.StrokeInput
 import androidx.input.motionprediction.MotionEventPredictor
 import hu.bdev.stylusnote.core.math.CanvasTransformMatrix
+import hu.bdev.stylusnote.core.math.DocPoint
 import hu.bdev.stylusnote.core.math.FingerVelocityTracker
 import hu.bdev.stylusnote.core.math.OneEuroFilter
 import hu.bdev.stylusnote.core.math.ScrollFlingState
@@ -68,8 +69,72 @@ data class StylusPointSample(
     val pressure: Float,
     val tiltRadians: Float,
     val orientationRadians: Float,
-    val isEraserTool: Boolean
+    val isEraserTool: Boolean,
+    val isRulerSnapped: Boolean = false
 )
+
+/**
+ * Generates strictly monotonic, uniformly spaced [StylusPointSample] points along a straight
+ * magnetic-ruler segment from [startPt] to [endPt], guaranteeing >= 2 distinct timestamps even
+ * for minimal taps so Jetpack Ink renders cleanly without native tessellation crashes.
+ */
+fun buildRulerLineSamples(
+    startPt: DocPoint,
+    endPt: DocPoint,
+    stepPt: Float = 6f,
+    durationMs: Long = 160L,
+    pressure: Float = 0.65f,
+    tiltRadians: Float = 0f,
+    orientationRadians: Float = 0f
+): List<StylusPointSample> {
+    val safeStartX = if (startPt.xPt.isFinite()) startPt.xPt else 0f
+    val safeStartY = if (startPt.yPt.isFinite()) startPt.yPt else 0f
+    var safeEndX = if (endPt.xPt.isFinite()) endPt.xPt else safeStartX
+    var safeEndY = if (endPt.yPt.isFinite()) endPt.yPt else safeStartY
+    val dx = safeEndX - safeStartX
+    val dy = safeEndY - safeStartY
+    val lengthPt = hypot(dx, dy)
+    if (lengthPt < 0.25f) {
+        safeEndX = safeStartX + 0.35f
+        safeEndY = safeStartY
+    }
+    val effectiveLen = hypot(safeEndX - safeStartX, safeEndY - safeStartY)
+    val segments = kotlin.math.ceil((effectiveLen / stepPt.coerceAtLeast(1f)).toDouble())
+        .toInt()
+        .coerceIn(1, 64)
+    val safePressure = if (pressure.isFinite()) pressure.coerceIn(0.15f, 1f) else 0.65f
+    val maxTilt = (PI * 0.5).toFloat()
+    val safeTilt = if (tiltRadians.isFinite()) tiltRadians.coerceIn(0f, maxTilt) else 0f
+    val twoPi = (PI * 2.0).toFloat()
+    val rawOrient = if (orientationRadians.isFinite()) orientationRadians else 0f
+    val wrappedOrient = ((rawOrient % twoPi) + twoPi) % twoPi
+    val safeOrient = if (wrappedOrient >= twoPi) 0f else wrappedOrient
+    val totalMs = durationMs.coerceAtLeast(segments.toLong() * 2L)
+
+    val out = ArrayList<StylusPointSample>(segments + 1)
+    var lastTimeMs = -1L
+    for (i in 0..segments) {
+        val t = i.toFloat() / segments.toFloat()
+        val x = safeStartX + (safeEndX - safeStartX) * t
+        val y = safeStartY + (safeEndY - safeStartY) * t
+        val rawTime = ((totalMs * i) / segments)
+        val safeTime = if (rawTime <= lastTimeMs) lastTimeMs + 2L else rawTime
+        lastTimeMs = safeTime
+        out.add(
+            StylusPointSample(
+                xPt = x,
+                yPt = y,
+                elapsedTimeMillis = safeTime,
+                pressure = safePressure,
+                tiltRadians = safeTilt,
+                orientationRadians = safeOrient,
+                isEraserTool = false,
+                isRulerSnapped = true
+            )
+        )
+    }
+    return out
+}
 
 /**
  * Raw screen-space sample extracted from a `MotionEvent` or predicted `MotionEvent`.
@@ -903,7 +968,8 @@ class StylusInputRouter<TEvent>(
             pressure = pressureCurve.apply(rawPressure),
             tiltRadians = tiltRadians,
             orientationRadians = orientationRadians,
-            isEraserTool = isEraser
+            isEraserTool = isEraser,
+            isRulerSnapped = snappedCoords != null
         )
     }
 

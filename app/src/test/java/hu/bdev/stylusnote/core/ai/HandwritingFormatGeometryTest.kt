@@ -132,4 +132,54 @@ class HandwritingFormatGeometryTest {
         assertEquals(200f, center.xPt, 1e-3f)
         assertEquals(600f, center.yPt, 1e-3f)
     }
+
+    @Test
+    fun marginAlignmentWidthExpansionAndOrphanAttachmentProduceCleanLayout() {
+        val blocks = listOf(
+            FormattedTextLayoutBlock(
+                bounds = DocRect(48f, 40f, 210f, 70f),
+                text = "Főcím",
+                blockRole = "title",
+                canonicalColorArgb = 0xFF1E293B.toInt(),
+                sourceStrokeIds = listOf("t1"),
+                originalStrokes = emptyList()
+            ),
+            FormattedTextLayoutBlock(
+                bounds = DocRect(62f, 62f, 260f, 120f),
+                text = "Hosszú bekezdés ok -> okozat",
+                blockRole = "paragraph",
+                canonicalColorArgb = 0xFF1E293B.toInt(),
+                sourceStrokeIds = listOf("p1"),
+                originalStrokes = emptyList()
+            )
+        )
+        val tinyAccentOrphan = strokeFromPoints("dot", listOf(180f to 58f, 184f to 60f))
+        val farDrawing = strokeFromPoints("diag_big", listOf(420f to 300f, 520f to 420f))
+        val consumed = mutableSetOf("t1", "p1")
+
+        val withOrphans = HandwritingFormatGeometry.attachOrphanStrokesToTextBlocks(
+            textBlocks = blocks,
+            allStrokes = blocks.flatMap { it.originalStrokes } + listOf(tinyAccentOrphan, farDrawing),
+            alreadyConsumedIds = consumed
+        )
+        assertTrue(consumed.contains("dot"))
+        assertFalse(consumed.contains("diag_big"))
+        assertTrue(withOrphans.any { it.sourceStrokeIds.contains("dot") })
+
+        val laidOut = HandwritingFormatGeometry.resolveNonOverlappingTextBlocks(
+            blocks = withOrphans,
+            verticalGapPt = 10f,
+            contentFrameRightPt = 540f
+        )
+        assertEquals(2, laidOut.size)
+        // Snapped to shared leftmost anchor (48f) and expanded to contentFrameRightPt (540f)
+        assertEquals(48f, laidOut[0].bounds.leftPt, 0.01f)
+        assertEquals(48f, laidOut[1].bounds.leftPt, 0.01f)
+        assertEquals(540f, laidOut[1].bounds.rightPt, 0.5f)
+        // Title automatically prefixed with `# ` and sized strictly larger than paragraph
+        assertTrue(laidOut[0].text.startsWith("# "))
+        assertTrue(laidOut[0].fontSizePt > laidOut[1].fontSizePt)
+        assertTrue(laidOut[1].bounds.topPt >= laidOut[0].bounds.bottomPt + 10f - 0.01f)
+        assertTrue(laidOut[1].text.contains("→ okozat"))
+    }
 }

@@ -6,14 +6,18 @@ Ez a dokumentum a `stylusnote_rendszerterv_v2.txt` alapján készült **17 lép�
 
 ## 1. Aktuális Átadási Állapot (Current Handoff State)
 
-- **Utolsó befejezett lépés:** `Lépés 134 (XIX. Javító & UX Ütem: Vonalzó-Crash Javítás, Margó-Jegyzet Megújítás, Főoldali Kategória-PDF Szinkron, AI Formázó & Undo, Táblázat Lasszó-Váltó & Piszkozat Átemelés)`
-- **Befejezés dátuma:** `2026-12-04`
+- **Utolsó befejezett lépés:** `Lépés 135 (XX. Javító & UX Ütem: Színes Megjegyzés Ikon, Összeomlásmentes Vonalzó-Rajzolás, Főoldali Fejléc Elrendezés, Éjszakai Mód Eszköztár-Kontraszt & Szigorú AI Formázó)`
+- **Befejezés dátuma:** `2026-12-06`
 - **Aktuális projektállapot:**
-  - Az **I–XVIII. Ütemek** és a **Lépés 134** összes javítása teljes egészében implementálva lett, a debug APK és az `androidTest` APK is hiba nélkül fordul.
-  - `.\gradlew testDebugUnitTest --no-daemon`: **169/169** JVM unit teszt sikeres **32** tesztosztályban (`0` hiba, `0` errors, `0` kihagyás — benne a frissített [XviiiPhaseValidationUnitTest.kt](file:///d:/Projects/StylusNote/app/src/test/java/hu/bdev/stylusnote/domain/XviiiPhaseValidationUnitTest.kt) 10 tesztjével).
-  - `.\gradlew :app:connectedDebugAndroidTest --no-daemon` a fizikai Xiaomi Pad 8 (`886223b2` / `25097RP43G - 17`, Android 17) táblagépen: **57/57** műszerezett teszt sikeres (`0` hiba, `0` errors, `0` kihagyás — benne a frissített [XviiiPhaseValidationInstrumentedTest.kt](file:///d:/Projects/StylusNote/app/src/androidTest/java/hu/bdev/stylusnote/XviiiPhaseValidationInstrumentedTest.kt) 7 tesztjével és a görgetésbiztosított [CloudSyncUiAndDatabaseInstrumentedTest.kt](file:///d:/Projects/StylusNote/app/src/androidTest/java/hu/bdev/stylusnote/CloudSyncUiAndDatabaseInstrumentedTest.kt) javítással).
-  - `.\gradlew :app:installDebug --no-daemon` sikeresen települt az eszközre, a hidegindítás (`TotalTime: 736 ms`, `WaitTime: 742 ms`, `Status: ok`, `LaunchState: COLD`) és a `logcat -d -b crash` teljesen tiszta.
-- **Következő végrehajtandó lépés:** Kész a felhasználói kézi tesztelésre a táblagépen (`886223b2`).
+  - Az **I–XX. Ütemek** és a **Lépés 135** összes javítása teljes egészében implementálva lett:
+    1. **Színes vidám megjegyzés-ikon:** `PageObject.InkCalloutObject.resolveVibrantBadgeColor` + többtónusú színátmenetes `InkCalloutCanvasRenderer.drawBadge` ([CodeBlockCanvasRenderer.kt](file:///d:/Projects/StylusNote/app/src/main/java/hu/bdev/stylusnote/ui/canvas/CodeBlockCanvasRenderer.kt)) + élénk 5-színű paletta az [InkCalloutOverlay.kt](file:///d:/Projects/StylusNote/app/src/main/java/hu/bdev/stylusnote/ui/canvas/InkCalloutOverlay.kt)-ben.
+    2. **Összeomlásmentes Mágneses Vonalzó:** Dedikált `ActiveGestureMode.RULER_LINE` útvonal a [StylusDrawingSurface.kt](file:///d:/Projects/StylusNote/app/src/main/java/hu/bdev/stylusnote/ui/canvas/StylusDrawingSurface.kt)-ban (`InProgressStrokesView` batch JNI kikerülésével, 120 Hz élő előnézettel és `buildRulerLineSamples`-alapú közvetlen dry `Stroke` mentéssel) + `runCatching` védelem az `onStartBatchStroke`/`onStartRawStroke` hívásokra.
+    3. **Főoldali fejléc elrendezés:** `"PDF import"` és `"PDF szinkron"` áthelyezve a `"Minden jegyzet"` / aktív kategória mellé jobb fentre a [BookshelfScreen.kt](file:///d:/Projects/StylusNote/app/src/main/java/hu/bdev/stylusnote/ui/shelf/BookshelfScreen.kt)-ben, a `MIND | JEGYZET | PDF` fülek külön sorban alatta.
+    4. **Éjszakai / OLED eszköztár-láthatóság:** Téma-tudatos sötét módú ikonvariánsok a [StylusIcons.kt](file:///d:/Projects/StylusNote/app/src/main/java/hu/bdev/stylusnote/ui/theme/StylusIcons.kt)-ban + explicit kontrasztos `tint` és dock-elválasztás a [FloatingToolDock.kt](file:///d:/Projects/StylusNote/app/src/main/java/hu/bdev/stylusnote/ui/components/FloatingToolDock.kt)-ban.
+    5. **Szigorúbb keretek közé szorított AI Formázó:** `thinkingBudget = 1024` és `1600 px` vastagított stroke-kontraszt kép a [LatexOverlayNode.kt](file:///d:/Projects/StylusNote/app/src/main/java/hu/bdev/stylusnote/ui/canvas/LatexOverlayNode.kt)-ban, valamint bal margóhoz igazítás, zóna-szélesség bővítés és árva ékezet/vonás-hozzárendelés a [HandwritingFormatGeometry.kt](file:///d:/Projects/StylusNote/app/src/main/java/hu/bdev/stylusnote/core/ai/HandwritingFormatGeometry.kt)-ben.
+  - `.\gradlew testDebugUnitTest --no-daemon`: **172/172** JVM unit teszt sikeres **32** tesztosztályban (`0` hiba, `0` errors, `0` kihagyás).
+  - `.\gradlew :app:installDebug --no-daemon`: Sikeresen települt a fizikai Xiaomi Pad 8 (`886223b2` / `25097RP43G - 17`) táblagépre; hidegindítás sikeres (`Status: ok`, `LaunchState: COLD`, `TotalTime: 723 ms`, `WaitTime: 741 ms`), a `logcat -d -b crash` teljesen tiszta.
+- **Következő végrehajtandó lépés:** Kész a felhasználói kézi tesztelésre a táblagépen (`886223b2` — vonalzó menti rajzolás, OLED eszköztár, AI formázó, színes megjegyzés-ikon, főoldali fejléc).
 
 ---
 

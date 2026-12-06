@@ -262,54 +262,178 @@ object HandwritingFormatGeometry {
     }
 
     /**
-     * Normalizes typographic scale across adjacent text blocks and pushes down vertically
-     * overlapping blocks in the same column (`overlapX > 25%` of narrower width) so AI-formatted
-     * text blocks never pile on top of each other.
+     * Attaches tiny leftover unconsumed ink strokes (e.g. detached Hungarian diacritics, `i`/`j`
+     * dots, punctuation, or short crossbars <= 28 pt) within [maxDistancePt] of any recognized
+     * text block into that text block's `sourceStrokeIds` and `originalStrokes` so stray marks
+     * do not linger underneath clean formatted text (while single-click AI Undo restores all ink).
+     */
+    fun attachOrphanStrokesToTextBlocks(
+        textBlocks: List<FormattedTextLayoutBlock>,
+        allStrokes: List<PersistedStrokeRecord>,
+        alreadyConsumedIds: MutableSet<String>,
+        maxOrphanExtentPt: Float = 28f,
+        maxDistancePt: Float = 22f
+    ): List<FormattedTextLayoutBlock> {
+        if (textBlocks.isEmpty()) return textBlocks
+        val candidates = allStrokes.filter { s ->
+            !alreadyConsumedIds.contains(s.id) &&
+                s.bounds.widthPt <= maxOrphanExtentPt &&
+                s.bounds.heightPt <= maxOrphanExtentPt
+        }
+        if (candidates.isEmpty()) return textBlocks
+
+        val extraIdsPerBlock = Array(textBlocks.size) { ArrayList<String>() }
+        val extraStrokesPerBlock = Array(textBlocks.size) { ArrayList<PersistedStrokeRecord>() }
+        for (orphan in candidates) {
+            val ox = orphan.bounds.centerXPt
+            val oy = orphan.bounds.centerYPt
+            var bestIdx = -1
+            var bestDist = Float.POSITIVE_INFINITY
+            for (idx in textBlocks.indices) {
+                val b = textBlocks[idx].bounds
+                val dx = when {
+                    ox < b.leftPt -> b.leftPt - ox
+                    ox > b.rightPt -> ox - b.rightPt
+                    else -> 0f
+                }
+                val dy = when {
+                    oy < b.topPt -> b.topPt - oy
+                    oy > b.bottomPt -> oy - b.bottomPt
+                    else -> 0f
+                }
+                val d = hypot(dx, dy)
+                if (d <= maxDistancePt && d < bestDist) {
+                    bestDist = d
+                    bestIdx = idx
+                }
+            }
+            if (bestIdx >= 0) {
+                alreadyConsumedIds.add(orphan.id)
+                extraIdsPerBlock[bestIdx].add(orphan.id)
+                extraStrokesPerBlock[bestIdx].add(orphan)
+            }
+        }
+
+        return textBlocks.mapIndexed { idx, block ->
+            val extraIds = extraIdsPerBlock[idx]
+            if (extraIds.isEmpty()) {
+                block
+            } else {
+                block.copy(
+                    sourceStrokeIds = block.sourceStrokeIds + extraIds,
+                    originalStrokes = block.originalStrokes + extraStrokesPerBlock[idx]
+                )
+            }
+        }
+    }
+
+    /**
+     * Normalizes typographic hierarchy across text blocks, snaps nearby blocks onto clean column
+     * left margins, widens cramped handwriting boxes up to [contentFrameRightPt] (stopping before
+     * any side-by-side column), and pushes down vertically colliding blocks in the same column.
      */
     fun resolveNonOverlappingTextBlocks(
         blocks: List<FormattedTextLayoutBlock>,
-        verticalGapPt: Float = 8f
+        verticalGapPt: Float = 10f,
+        contentFrameRightPt: Float? = null
     ): List<FormattedTextLayoutBlock> {
         if (blocks.isEmpty()) return emptyList()
 
-        // 1. Estimate median body font size across non-heading blocks for visual consistency
+        // 1. Estimate median body font size across non-heading/non-title blocks for visual consistency
         val bodyEstimates = ArrayList<Float>(blocks.size)
         for (b in blocks) {
-            if (b.blockRole != "heading") {
+            val role = b.blockRole.trim().lowercase()
+            if (role != "heading" && role != "title") {
                 val lines = b.text.lines().size.coerceAtLeast(1)
-                val est = (b.bounds.heightPt / lines) * 0.68f
-                bodyEstimates.add(est.coerceIn(11f, 22f))
+                val est = (b.bounds.heightPt / lines) * 0.66f
+                bodyEstimates.add(est.coerceIn(13f, 20f))
             }
         }
         val medianBodyPt = if (bodyEstimates.isNotEmpty()) {
             val sorted = bodyEstimates.sorted()
             sorted[sorted.size / 2]
         } else {
-            14f
+            15f
         }
-        val bodyFontPt = medianBodyPt.coerceIn(12f, 20f)
-        val headingFontPt = (bodyFontPt * 1.24f).coerceIn(15f, 26f)
+        val bodyFontPt = medianBodyPt.coerceIn(13f, 18f)
+        val headingFontPt = (bodyFontPt * 1.18f).coerceIn(16f, 23f)
+        val titleFontPt = (bodyFontPt * 1.34f).coerceIn(19f, 28f)
 
-        val normalized = blocks.map { b ->
-            val cleanText = normalizeInlineArrowsAndBullets(b.text)
-            val resolvedFontPt = if (b.blockRole == "heading") headingFontPt else bodyFontPt
-            val effectiveWidth = max(b.bounds.widthPt, 96f)
-            val charWidthApprox = resolvedFontPt * 0.54f
-            val charsPerLine = max(12, (effectiveWidth / charWidthApprox).toInt())
+        // 2. Cluster blocks into shared left-margin columns (tolerating ~44pt handwriting wobble)
+        val sortedByTop = blocks.sortedWith(compareBy<FormattedTextLayoutBlock> { it.bounds.topPt }.thenBy { it.bounds.leftPt })
+        val columnLeftAnchors = ArrayList<Float>()
+        val blockColumnIndices = IntArray(sortedByTop.size)
+        for (i in sortedByTop.indices) {
+            val rawLeft = sortedByTop[i].bounds.leftPt
+            var bestCol = -1
+            var bestDiff = Float.POSITIVE_INFINITY
+            for (c in columnLeftAnchors.indices) {
+                val diff = abs(rawLeft - columnLeftAnchors[c])
+                if (diff <= 44f && diff < bestDiff) {
+                    bestDiff = diff
+                    bestCol = c
+                }
+            }
+            if (bestCol < 0) {
+                bestCol = columnLeftAnchors.size
+                columnLeftAnchors.add(rawLeft)
+            } else {
+                // Keep column anchor aligned to the leftmost block edge in that column
+                columnLeftAnchors[bestCol] = min(columnLeftAnchors[bestCol], rawLeft)
+            }
+            blockColumnIndices[i] = bestCol
+        }
+
+        val normalized = sortedByTop.mapIndexed { idx, b ->
+            val role = b.blockRole.trim().lowercase()
+            val cleanBase = normalizeInlineArrowsAndBullets(b.text)
+            val cleanText = enforceRoleFormattingPrefix(cleanBase, role)
+            val resolvedFontPt = when (role) {
+                "title" -> titleFontPt
+                "heading" -> headingFontPt
+                else -> bodyFontPt
+            }
+
+            val baseColLeft = columnLeftAnchors[blockColumnIndices[idx]]
+            val isListRole = role == "list" || role == "bullet_list" || role == "numbered_list"
+            val snappedLeft = if (isListRole && b.bounds.leftPt - baseColLeft > 12f) {
+                baseColLeft + 14f
+            } else {
+                baseColLeft
+            }
+
+            // Compute safe maximum right edge without intruding into another side-by-side column
+            var columnMaxRight = max(b.bounds.rightPt, contentFrameRightPt ?: b.bounds.rightPt)
+            for (otherIdx in sortedByTop.indices) {
+                if (otherIdx == idx) continue
+                val other = sortedByTop[otherIdx]
+                val verticalOverlap = min(b.bounds.bottomPt, other.bounds.bottomPt) -
+                    max(b.bounds.topPt, other.bounds.topPt)
+                if (verticalOverlap > 6f && other.bounds.leftPt > snappedLeft + 48f) {
+                    columnMaxRight = min(columnMaxRight, other.bounds.leftPt - 14f)
+                }
+            }
+
+            val minComfortableWidth = max(b.bounds.rightPt - snappedLeft, 160f)
+            val targetRight = max(b.bounds.rightPt, min(columnMaxRight, max(snappedLeft + minComfortableWidth, columnMaxRight)))
+            val effectiveWidth = (targetRight - snappedLeft).coerceAtLeast(112f)
+
+            val charWidthApprox = resolvedFontPt * 0.53f
+            val charsPerLine = max(14, (effectiveWidth / charWidthApprox).toInt())
             var totalWrappedLines = 0
             for (line in cleanText.lines()) {
                 val len = max(1, line.length)
                 totalWrappedLines += ceil(len.toFloat() / charsPerLine.toFloat()).toInt().coerceAtLeast(1)
             }
-            val lineHeightPt = resolvedFontPt * 1.34f
+            val lineHeightPt = resolvedFontPt * 1.38f
             val estimatedHeightPt = max(
-                b.bounds.heightPt,
+                b.bounds.heightPt * 0.85f,
                 totalWrappedLines * lineHeightPt + 8f
             )
             val adjustedBounds = DocRect(
-                leftPt = b.bounds.leftPt,
+                leftPt = snappedLeft,
                 topPt = b.bounds.topPt,
-                rightPt = max(b.bounds.rightPt, b.bounds.leftPt + effectiveWidth),
+                rightPt = snappedLeft + effectiveWidth,
                 bottomPt = b.bounds.topPt + estimatedHeightPt
             )
             b.copy(
@@ -317,9 +441,9 @@ object HandwritingFormatGeometry {
                 text = cleanText,
                 fontSizePt = resolvedFontPt
             )
-        }.sortedWith(compareBy<FormattedTextLayoutBlock> { it.bounds.topPt }.thenBy { it.bounds.leftPt })
+        }
 
-        // 2. Push down lower blocks when they share horizontal column territory and collide vertically
+        // 3. Push down lower blocks when they share horizontal column territory and collide vertically
         val placed = ArrayList<FormattedTextLayoutBlock>(normalized.size)
         for (cur in normalized) {
             var candidate = cur
@@ -345,6 +469,16 @@ object HandwritingFormatGeometry {
             placed.add(candidate)
         }
         return placed
+    }
+
+    private fun enforceRoleFormattingPrefix(text: String, role: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return trimmed
+        return when (role) {
+            "title" -> if (trimmed.startsWith("# ") || trimmed.startsWith("## ")) trimmed else "# $trimmed"
+            "heading" -> if (trimmed.startsWith("# ") || trimmed.startsWith("## ")) trimmed else "## $trimmed"
+            else -> trimmed
+        }
     }
 
     /**

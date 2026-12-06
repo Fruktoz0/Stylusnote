@@ -90,6 +90,7 @@ import hu.bdev.stylusnote.core.hardware.HoverCursorState
 import hu.bdev.stylusnote.core.hardware.StylusInputRouter
 import hu.bdev.stylusnote.core.hardware.StylusPointSample
 import hu.bdev.stylusnote.core.hardware.WetStrokeSink
+import hu.bdev.stylusnote.core.hardware.buildRulerLineSamples
 import hu.bdev.stylusnote.core.hardware.onGenericMotionEvent
 import hu.bdev.stylusnote.core.hardware.onHoverEvent
 import hu.bdev.stylusnote.core.hardware.onTouchEvent
@@ -199,6 +200,7 @@ class InMemoryDryStrokeStore : DryStrokeStore {
 
 private enum class ActiveGestureMode {
     DRAW_INK,
+    RULER_LINE,
     ERASER,
     LASSO,
     CLOZE_TAPE,
@@ -1640,6 +1642,145 @@ fun StylusDrawingSurface(
         lassoDrawTick.longValue++
     }
 
+    fun commitDryStrokeEntries(
+        strokesWithMeta: List<Pair<Stroke, WetStrokeMeta>>,
+        holder: CanvasStateHolder?,
+        strokeStore: DryStrokeStore,
+        rasterCache: DryInkRasterCache,
+        commitSink: JournalCommitSink,
+        targetPageId: String? = null
+    ): Boolean {
+        val committed = ArrayList<IndexedDryStroke>(strokesWithMeta.size)
+        val snapCandidates = ArrayList<Pair<IndexedDryStroke, WetStrokeMeta>>()
+        val underInkObjectsSnapshot = if (holder != null && holder.hasUnderInkObjects()) {
+            holder.allPageObjects()
+        } else {
+            emptyList()
+        }
+
+        for ((rawStroke, meta) in strokesWithMeta) {
+            // Always persist canonical light-mode brush color even when wet stroke rendered inverted in OLED mode.
+            val canonicalStroke = if (rawStroke.brush.colorIntArgb != meta.canonicalColorArgb) {
+                rawStroke.copy(brush = rawStroke.brush.copyWithColorIntArgb(meta.canonicalColorArgb))
+            } else {
+                rawStroke
+            }
+
+            val zIndex = holder?.allocateZIndex(meta.isHighlighter)
+                ?: nextFallbackZ.getAndIncrement()
+            val docBounds = computeStrokeDocBounds(canonicalStroke)
+            val attachedObjectId = if (underInkObjectsSnapshot.isNotEmpty()) {
+                val points = CanvasStateHolder.extractStylusPoints(canonicalStroke)
+                    .map { DocPoint(it.xPt, it.yPt) }
+                ObjectAttachmentGeometry.findTopmostUnderInkObjectForStroke(
+                    points = points,
+                    objects = underInkObjectsSnapshot
+                )?.id
+            } else {
+                null
+            }
+            val entry = IndexedDryStroke(
+                id = UUID.randomUUID().toString(),
+                stroke = canonicalStroke,
+                bounds = docBounds,
+                zIndex = zIndex,
+                isHighlighter = meta.isHighlighter,
+                attachedObjectId = attachedObjectId
+            )
+            committed.add(entry)
+            rasterCache.invalidateDocRect(docBounds)
+            if (meta.holdToSnapEnabled && holder != null) {
+                snapCandidates.add(entry to meta)
+            }
+        }
+
+        strokeStore.addCommittedStrokes(committed)
+
+        val finalJournalEntries = ArrayList<IndexedDryStroke>(committed.size)
+        finalJournalEntries.addAll(committed)
+
+        // Hold-to-Snap runs after freehand commit so first Undo cleanly restores the freehand stroke.
+        for ((freehandEntry, meta) in snapCandidates) {
+            val samples = CanvasStateHolder.extractStylusPoints(freehandEntry.stroke)
+            val snapResult = ShapeRecognizer.recognize(
+                samples = samples,
+                requireHoldAtEnd = true,
+                lineOnly = meta.isHighlighter
+            ) ?: continue
+
+            val toolType = CanvasStateHolder.extractToolType(freehandEntry.stroke)
+            val snappedStroke = Stroke(
+                brush = freehandEntry.stroke.brush,
+                inputs = snapResult.snappedSamples.toStrokeInputBatch(toolType)
+            )
+            val snappedEntry = holder?.replaceStrokeWithSnappedShape(
+                freehandStrokeId = freehandEntry.id,
+                snappedStroke = snappedStroke,
+                shapeMeta = snapResult.shapeMeta
+            )
+            if (snappedEntry != null) {
+                rasterCache.invalidateDocRect(freehandEntry.bounds)
+                rasterCache.invalidateDocRect(snappedEntry.bounds)
+                finalJournalEntries.remove(freehandEntry)
+                finalJournalEntries.add(snappedEntry)
+            }
+        }
+
+        commitSink.onStrokesCommitted(finalJournalEntries)
+        recordCommittedInkForCellAutoFit(targetPageId, holder, finalJournalEntries)
+        return committed.any { !it.isHighlighter }
+    }
+
+    fun commitDirectRulerStroke(
+        stroke: Stroke,
+        isHighlighter: Boolean,
+        canonicalColorArgb: Int,
+        targetPageId: String?
+    ) {
+        val meta = WetStrokeMeta(
+            isHighlighter = isHighlighter,
+            canonicalColorArgb = canonicalColorArgb,
+            holdToSnapEnabled = false,
+            targetPageId = targetPageId
+        )
+        val session = routerConfigHolder.latestMultiPageSession
+        if (session != null) {
+            val pageId = targetPageId ?: return
+            val runtime = session.getRuntime(pageId)
+            if (runtime == null || runtime.isReadOnly) return
+            val hasInk = commitDryStrokeEntries(
+                strokesWithMeta = listOf(stroke to meta),
+                holder = runtime.canvasStateHolder,
+                strokeStore = runtime.canvasStateHolder,
+                rasterCache = runtime.dryInkRasterCache,
+                commitSink = runtime.strokeJournal,
+                targetPageId = pageId
+            )
+            dryDrawTick.longValue++
+            dryCanvasViewRef?.invalidate()
+            routerConfigHolder.onPageMutatedCallback(pageId)
+            if (hasInk) {
+                routerConfigHolder.onStrokeCommittedInPageCallback(pageId)
+            }
+        } else {
+            val resolvedPageId = targetPageId ?: routerConfigHolder.latestInitialPageId
+            val hasInk = commitDryStrokeEntries(
+                strokesWithMeta = listOf(stroke to meta),
+                holder = dryStrokeStore as? CanvasStateHolder,
+                strokeStore = dryStrokeStore,
+                rasterCache = dryInkRasterCache,
+                commitSink = journalCommitSink,
+                targetPageId = resolvedPageId
+            )
+            dryDrawTick.longValue++
+            dryCanvasViewRef?.invalidate()
+            routerConfigHolder.onMutatedCallback()
+            if (hasInk) {
+                routerConfigHolder.onStrokeCommittedInPageCallback(resolvedPageId)
+            }
+        }
+    }
+
     val wetStrokeSink = remember(transformMatrix, eraserCommandChannel) {
         object : WetStrokeSink<MotionEvent> {
             private var activeMode: ActiveGestureMode = ActiveGestureMode.DRAW_INK
@@ -1652,6 +1793,10 @@ fun StylusDrawingSurface(
             private var lastSubmittedBatchElapsedMs: Long = -1L
             private var lastSubmittedBatchXPt: Float = Float.NaN
             private var lastSubmittedBatchYPt: Float = Float.NaN
+            private var activeRulerPressure: Float = 0.65f
+            private var activeRulerTiltRadians: Float = 0f
+            private var activeRulerOrientationRadians: Float = 0f
+            private var activeRulerStartTimeMs: Long = 0L
             private val screenToDocMatrix = Matrix()
             private val docToScreenMatrix = Matrix()
             private val identityMatrix = Matrix()
@@ -1752,13 +1897,19 @@ fun StylusDrawingSurface(
                             }
                         }
 
-                        val strokeId = view.startStroke(
-                            event = event,
-                            pointerId = pointerId,
-                            brush = routerConfigHolder.wetBrush,
-                            motionEventToWorldTransform = screenToDocMatrix,
-                            strokeToWorldTransform = identityMatrix
-                        )
+                        val strokeId = runCatching {
+                            view.startStroke(
+                                event = event,
+                                pointerId = pointerId,
+                                brush = routerConfigHolder.wetBrush,
+                                motionEventToWorldTransform = screenToDocMatrix,
+                                strokeToWorldTransform = identityMatrix
+                            )
+                        }.getOrElse {
+                            activeStrokeRejected = true
+                            activeStrokeId = null
+                            return
+                        }
                         activeStrokeId = strokeId
                         wetStrokeMetaMap[strokeId] = WetStrokeMeta(
                             isHighlighter = activeToolType.isHighlighter,
@@ -1767,6 +1918,15 @@ fun StylusDrawingSurface(
                             (routerConfigHolder.rulerStateProviderCallback?.invoke()?.isVisible != true),
                             targetPageId = targetPageId
                         )
+                    }
+                    ActiveGestureMode.RULER_LINE -> {
+                        val pts = extractRawDocPoints(event, pointerId)
+                        if (pts.isNotEmpty()) {
+                            beginZoneDrag(ActiveGestureMode.RULER_LINE, pts.first())
+                            if (pts.size > 1) {
+                                updateZoneDrag(pts.drop(1))
+                            }
+                        }
                     }
                     ActiveGestureMode.ERASER -> {
                         eraserCommandChannel.trySend(EraserWorkCommand.BeginSession)
@@ -1836,7 +1996,8 @@ fun StylusDrawingSurface(
                         moveLassoInteraction(extractRawDocPoints(realEvent, pointerId))
                     }
                     ActiveGestureMode.CLOZE_TAPE,
-                    ActiveGestureMode.CODE_BLOCK_PLACE -> {
+                    ActiveGestureMode.CODE_BLOCK_PLACE,
+                    ActiveGestureMode.RULER_LINE -> {
                         updateZoneDrag(extractRawDocPoints(realEvent, pointerId))
                     }
                 }
@@ -1852,7 +2013,12 @@ fun StylusDrawingSurface(
                         }
                         val view = inProgressViewRef ?: return
                         val strokeId = activeStrokeId ?: return
-                        view.finishStroke(event = event, pointerId = pointerId, strokeId = strokeId)
+                        runCatching {
+                            view.finishStroke(event = event, pointerId = pointerId, strokeId = strokeId)
+                        }.onFailure {
+                            wetStrokeMetaMap.remove(strokeId)
+                            runCatching { view.cancelStroke(strokeId, null) }
+                        }
                         activeStrokeId = null
                     }
                     ActiveGestureMode.ERASER -> {
@@ -1875,6 +2041,9 @@ fun StylusDrawingSurface(
                     ActiveGestureMode.CODE_BLOCK_PLACE -> {
                         finishZoneDrag(activeMode, extractRawDocPoints(event, pointerId))
                     }
+                    ActiveGestureMode.RULER_LINE -> {
+                        cancelZoneDrag()
+                    }
                 }
             }
 
@@ -1887,6 +2056,33 @@ fun StylusDrawingSurface(
                 activeBatchOriginYPt = 0f
                 activeToolType = resolveToolForGesture(firstSample.isEraserTool)
                 activeMode = modeForTool(activeToolType, firstSample.isEraserTool)
+
+                val rulerSnappedAtStart = activeMode == ActiveGestureMode.DRAW_INK && (
+                    firstSample.isRulerSnapped ||
+                        (routerConfigHolder.rulerStateProviderCallback?.invoke()?.let { ruler ->
+                            if (!ruler.isVisible) {
+                                false
+                            } else {
+                                val screenPt = transformMatrix.docToScreen(firstSample.xPt, firstSample.yPt)
+                                ruler.snapPointToRulerEdge(screenPt.xPx, screenPt.yPx) != null
+                            }
+                        } == true)
+                    )
+                if (rulerSnappedAtStart) {
+                    activeMode = ActiveGestureMode.RULER_LINE
+                    val startWs = DocPoint(firstSample.xPt, firstSample.yPt)
+                    if (resolveTargetPageAndLocalPts(startWs, startWs) == null) {
+                        activeStrokeRejected = true
+                        return
+                    }
+                    activeRulerPressure = firstSample.pressure.coerceIn(0.15f, 1f)
+                    activeRulerTiltRadians = firstSample.tiltRadians
+                    activeRulerOrientationRadians = firstSample.orientationRadians
+                    activeRulerStartTimeMs = System.currentTimeMillis()
+                    lastBatchSample = firstSample
+                    beginZoneDrag(ActiveGestureMode.RULER_LINE, startWs)
+                    return
+                }
 
                 when (activeMode) {
                     ActiveGestureMode.DRAW_INK -> {
@@ -1919,12 +2115,18 @@ fun StylusDrawingSurface(
                         lastSubmittedBatchElapsedMs = localFirstSample.elapsedTimeMillis.coerceAtLeast(0L)
                         lastSubmittedBatchXPt = localFirstSample.xPt
                         lastSubmittedBatchYPt = localFirstSample.yPt
-                        val input = localFirstSample.toSingleStrokeInput(toolType)
-                        val strokeId = view.startStroke(
-                            input = input,
-                            brush = routerConfigHolder.wetBrush,
-                            strokeToViewTransform = docToScreenMatrix
-                        )
+                        val strokeId = runCatching {
+                            val input = localFirstSample.toSingleStrokeInput(toolType)
+                            view.startStroke(
+                                input = input,
+                                brush = routerConfigHolder.wetBrush,
+                                strokeToViewTransform = docToScreenMatrix
+                            )
+                        }.getOrElse {
+                            activeStrokeRejected = true
+                            activeStrokeId = null
+                            return
+                        }
                         activeStrokeId = strokeId
                         wetStrokeMetaMap[strokeId] = WetStrokeMeta(
                             isHighlighter = activeToolType.isHighlighter,
@@ -1934,6 +2136,7 @@ fun StylusDrawingSurface(
                             targetPageId = targetPageId
                         )
                     }
+                    ActiveGestureMode.RULER_LINE -> Unit
                     ActiveGestureMode.ERASER -> {
                         eraserCommandChannel.trySend(EraserWorkCommand.BeginSession)
                         eraserCommandChannel.trySend(
@@ -2044,6 +2247,16 @@ fun StylusDrawingSurface(
                     ActiveGestureMode.LASSO -> {
                         moveLassoInteraction(realSamples.map { DocPoint(it.xPt, it.yPt) })
                     }
+                    ActiveGestureMode.RULER_LINE -> {
+                        if (activeStrokeRejected) return
+                        val last = realSamples.lastOrNull() ?: return
+                        activeRulerPressure = (activeRulerPressure * 0.7f + last.pressure.coerceIn(0.15f, 1f) * 0.3f)
+                            .coerceIn(0.15f, 1f)
+                        activeRulerTiltRadians = last.tiltRadians
+                        activeRulerOrientationRadians = last.orientationRadians
+                        lastBatchSample = last
+                        updateZoneDrag(listOf(DocPoint(last.xPt, last.yPt)))
+                    }
                     ActiveGestureMode.CLOZE_TAPE,
                     ActiveGestureMode.CODE_BLOCK_PLACE -> {
                         updateZoneDrag(realSamples.map { DocPoint(it.xPt, it.yPt) })
@@ -2056,6 +2269,46 @@ fun StylusDrawingSurface(
                 toolType: InputToolType
             ) {
                 when (activeMode) {
+                    ActiveGestureMode.RULER_LINE -> {
+                        val startWs = zoneDragStartWs ?: finalSamples.firstOrNull()?.let { DocPoint(it.xPt, it.yPt) }
+                        val endWs = finalSamples.lastOrNull()?.let { DocPoint(it.xPt, it.yPt) } ?: zoneDragEndWs ?: startWs
+                        cancelZoneDrag()
+                        if (!activeStrokeRejected && startWs != null && endWs != null) {
+                            val resolved = resolveTargetPageAndLocalPts(startWs, endWs)
+                            if (resolved != null) {
+                                val (targetPageId, startLocal, endLocal) = resolved
+                                val durationMs = (System.currentTimeMillis() - activeRulerStartTimeMs).coerceIn(60L, 4000L)
+                                val rulerSamples = buildRulerLineSamples(
+                                    startPt = startLocal,
+                                    endPt = endLocal,
+                                    durationMs = durationMs,
+                                    pressure = activeRulerPressure,
+                                    tiltRadians = finalSamples.lastOrNull()?.tiltRadians ?: activeRulerTiltRadians,
+                                    orientationRadians = finalSamples.lastOrNull()?.orientationRadians ?: activeRulerOrientationRadians
+                                )
+                                runCatching {
+                                    val canonicalColor = routerConfigHolder.canonicalBrushColorArgb
+                                    val strokeBrush = routerConfigHolder.config.toInkBrush(overrideColorArgb = canonicalColor)
+                                    val inputs = rulerSamples.toStrokeInputBatch(toolType)
+                                    val straightStroke = Stroke(brush = strokeBrush, inputs = inputs)
+                                    commitDirectRulerStroke(
+                                        stroke = straightStroke,
+                                        isHighlighter = activeToolType.isHighlighter,
+                                        canonicalColorArgb = canonicalColor,
+                                        targetPageId = targetPageId
+                                    )
+                                }
+                            }
+                        }
+                        activeStrokeRejected = false
+                        activeStrokeId = null
+                        lastBatchSample = null
+                        activeBatchOriginXPt = 0f
+                        activeBatchOriginYPt = 0f
+                        lastSubmittedBatchElapsedMs = -1L
+                        lastSubmittedBatchXPt = Float.NaN
+                        lastSubmittedBatchYPt = Float.NaN
+                    }
                     ActiveGestureMode.DRAW_INK -> {
                         if (activeStrokeRejected) {
                             activeStrokeRejected = false
@@ -2174,7 +2427,8 @@ fun StylusDrawingSurface(
                     }
                     ActiveGestureMode.LASSO -> cancelLassoInteraction()
                     ActiveGestureMode.CLOZE_TAPE,
-                    ActiveGestureMode.CODE_BLOCK_PLACE -> cancelZoneDrag()
+                    ActiveGestureMode.CODE_BLOCK_PLACE,
+                    ActiveGestureMode.RULER_LINE -> cancelZoneDrag()
                 }
                 activeStrokeId = null
                 lastBatchSample = null
@@ -2521,92 +2775,23 @@ fun StylusDrawingSurface(
         commitSink: JournalCommitSink,
         targetPageId: String? = null
     ): Boolean {
-        val committed = ArrayList<IndexedDryStroke>(strokes.size)
-        val snapCandidates = ArrayList<Pair<IndexedDryStroke, WetStrokeMeta>>()
-        val underInkObjectsSnapshot = if (holder != null && holder.hasUnderInkObjects()) {
-            holder.allPageObjects()
-        } else {
-            emptyList()
-        }
-
-        for ((strokeId, wetStroke) in strokes) {
+        val strokesWithMeta = strokes.map { (strokeId, wetStroke) ->
             val meta = wetStrokeMetaMap.remove(strokeId)
                 ?: WetStrokeMeta(
                     isHighlighter = false,
                     canonicalColorArgb = wetStroke.brush.colorIntArgb,
                     holdToSnapEnabled = false
                 )
-
-            // Always persist canonical light-mode brush color even when wet stroke rendered inverted in OLED mode.
-            val canonicalStroke = if (wetStroke.brush.colorIntArgb != meta.canonicalColorArgb) {
-                wetStroke.copy(brush = wetStroke.brush.copyWithColorIntArgb(meta.canonicalColorArgb))
-            } else {
-                wetStroke
-            }
-
-            val zIndex = holder?.allocateZIndex(meta.isHighlighter)
-                ?: nextFallbackZ.getAndIncrement()
-            val docBounds = computeStrokeDocBounds(canonicalStroke)
-            val attachedObjectId = if (underInkObjectsSnapshot.isNotEmpty()) {
-                val points = CanvasStateHolder.extractStylusPoints(canonicalStroke)
-                    .map { DocPoint(it.xPt, it.yPt) }
-                ObjectAttachmentGeometry.findTopmostUnderInkObjectForStroke(
-                    points = points,
-                    objects = underInkObjectsSnapshot
-                )?.id
-            } else {
-                null
-            }
-            val entry = IndexedDryStroke(
-                id = UUID.randomUUID().toString(),
-                stroke = canonicalStroke,
-                bounds = docBounds,
-                zIndex = zIndex,
-                isHighlighter = meta.isHighlighter,
-                attachedObjectId = attachedObjectId
-            )
-            committed.add(entry)
-            rasterCache.invalidateDocRect(docBounds)
-            if (meta.holdToSnapEnabled && holder != null) {
-                snapCandidates.add(entry to meta)
-            }
+            wetStroke to meta
         }
-
-        strokeStore.addCommittedStrokes(committed)
-
-        val finalJournalEntries = ArrayList<IndexedDryStroke>(committed.size)
-        finalJournalEntries.addAll(committed)
-
-        // Hold-to-Snap runs after freehand commit so first Undo cleanly restores the freehand stroke.
-        for ((freehandEntry, meta) in snapCandidates) {
-            val samples = CanvasStateHolder.extractStylusPoints(freehandEntry.stroke)
-            val snapResult = ShapeRecognizer.recognize(
-                samples = samples,
-                requireHoldAtEnd = true,
-                lineOnly = meta.isHighlighter
-            ) ?: continue
-
-            val toolType = CanvasStateHolder.extractToolType(freehandEntry.stroke)
-            val snappedStroke = Stroke(
-                brush = freehandEntry.stroke.brush,
-                inputs = snapResult.snappedSamples.toStrokeInputBatch(toolType)
-            )
-            val snappedEntry = holder?.replaceStrokeWithSnappedShape(
-                freehandStrokeId = freehandEntry.id,
-                snappedStroke = snappedStroke,
-                shapeMeta = snapResult.shapeMeta
-            )
-            if (snappedEntry != null) {
-                rasterCache.invalidateDocRect(freehandEntry.bounds)
-                rasterCache.invalidateDocRect(snappedEntry.bounds)
-                finalJournalEntries.remove(freehandEntry)
-                finalJournalEntries.add(snappedEntry)
-            }
-        }
-
-        commitSink.onStrokesCommitted(finalJournalEntries)
-        recordCommittedInkForCellAutoFit(targetPageId, holder, finalJournalEntries)
-        return committed.any { !it.isHighlighter }
+        return commitDryStrokeEntries(
+            strokesWithMeta = strokesWithMeta,
+            holder = holder,
+            strokeStore = strokeStore,
+            rasterCache = rasterCache,
+            commitSink = commitSink,
+            targetPageId = targetPageId
+        )
     }
 
     val finishedListener = remember(dryStrokeStore, dryInkRasterCache, journalCommitSink, multiPageSessionManager) {
@@ -4017,6 +4202,27 @@ private fun ZoneDragPreviewOverlay(
 ) {
     Canvas(modifier = Modifier.fillMaxSize()) {
         dragTick.value
+        if (mode == ActiveGestureMode.RULER_LINE) {
+            val p1 = transformMatrix.docToScreen(startWs.xPt, startWs.yPt)
+            val p2 = transformMatrix.docToScreen(endWs.xPt, endWs.yPt)
+            val canonicalArgb = brushConfig.effectiveColorArgb()
+            val displayArgb = if (isOledMode) {
+                ColorLuminanceInverter.invertArgbLuminance(canonicalArgb)
+            } else {
+                canonicalArgb
+            }
+            val lineAlpha = if (brushConfig.toolType.isHighlighter) 0.42f else brushConfig.opacity.coerceIn(0.2f, 1f)
+            val lineColor = Color(displayArgb).copy(alpha = lineAlpha)
+            val strokePx = (brushConfig.clampedSizePt * transformMatrix.scale).coerceAtLeast(1.8f)
+            drawLine(
+                color = lineColor,
+                start = Offset(p1.xPx, p1.yPx),
+                end = Offset(p2.xPx, p2.yPx),
+                strokeWidth = strokePx,
+                cap = StrokeCap.Round
+            )
+            return@Canvas
+        }
         val docBounds = if (mode == ActiveGestureMode.CLOZE_TAPE) {
             buildClozeTapeBoundsFromDrag(startWs, endWs, brushConfig.clampedSizePt)
         } else {

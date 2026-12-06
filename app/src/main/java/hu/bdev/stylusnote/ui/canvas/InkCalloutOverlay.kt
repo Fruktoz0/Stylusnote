@@ -253,7 +253,9 @@ private fun InkCalloutEditorDialogPanel(
 ) {
     var draftTitle by remember(callout.id) { mutableStateOf(callout.title) }
     var draftStrokes by remember(callout.id) { mutableStateOf(callout.strokes) }
-    var activeInkColorArgb by remember(callout.id) { mutableIntStateOf(callout.badgeColorArgb) }
+    var activeInkColorArgb by remember(callout.id) {
+        mutableIntStateOf(PageObject.InkCalloutObject.resolveVibrantBadgeColor(callout.badgeColorArgb))
+    }
     var activeBadgeStyle by remember(callout.id) { mutableStateOf(callout.badgeStyle) }
     var isEraserMode by remember(callout.id) { mutableStateOf(false) }
 
@@ -267,10 +269,11 @@ private fun InkCalloutEditorDialogPanel(
     }
 
     val palette = listOf(
-        0xFF2563EB.toInt(),
-        0xFFDC2626.toInt(),
-        0xFF059669.toInt(),
-        0xFF1E293B.toInt()
+        0xFFF59E0B.toInt(),
+        0xFF0EA5E9.toInt(),
+        0xFF10B981.toInt(),
+        0xFFF43F5E.toInt(),
+        0xFF8B5CF6.toInt()
     )
 
     Box(
@@ -414,12 +417,17 @@ private fun InkCalloutEditorDialogPanel(
                     color = if (isOledMode) Color(0xFF090D16) else Color(0xFFFAFAFC),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ) {
+                    val noteInkArgb = if (activeInkColorArgb == 0xFFF59E0B.toInt() && !isOledMode) {
+                        0xFFB45309.toInt()
+                    } else {
+                        activeInkColorArgb
+                    }
                     MiniInkDrawingCanvas(
                         strokes = draftStrokes,
                         onStrokesChanged = { draftStrokes = it },
                         logicalWidthPt = callout.expandedWidthPt,
                         logicalHeightPt = callout.expandedHeightPt,
-                        activeColorArgb = activeInkColorArgb,
+                        activeColorArgb = noteInkArgb,
                         strokeSizePt = 1.6f,
                         isEraserMode = isEraserMode,
                         isOledMode = isOledMode,

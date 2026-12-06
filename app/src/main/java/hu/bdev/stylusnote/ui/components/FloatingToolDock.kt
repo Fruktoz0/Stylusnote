@@ -243,12 +243,24 @@ fun FloatingToolDock(
             shape = RectangleShape,
             tonalElevation = 5.dp,
             shadowElevation = if (isDragging) 14.dp else 6.dp,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            color = if (isDarkTheme) {
+                surfacePalette.groupedCardBackground.copy(alpha = 0.97f)
+            } else {
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+            },
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isDarkTheme) {
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                }
+            )
         ) {
             if (dockPrefs.isCollapsed) {
                 CollapsedDockContent(
                     isVertical = isVertical,
+                    isDarkTheme = isDarkTheme,
                     brushConfig = brushConfig,
                     lastDrawingTool = lastDrawingTool,
                     lastEraserTool = lastEraserTool,
@@ -278,6 +290,7 @@ fun FloatingToolDock(
                     ToolButtonsGroup(
                         brushConfig = brushConfig,
                         isVertical = true,
+                        isDarkTheme = isDarkTheme,
                         onSelectTool = onSelectTool,
                         onOpenSettings = onOpenSettings
                     )
@@ -318,7 +331,7 @@ fun FloatingToolDock(
                         Icon(
                             imageVector = Icons.Filled.SwapHoriz,
                             contentDescription = "Vízszintes elrendezés",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -329,7 +342,7 @@ fun FloatingToolDock(
                         Icon(
                             imageVector = Icons.Filled.UnfoldLess,
                             contentDescription = "Eszköztár összecsukása",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -357,6 +370,7 @@ fun FloatingToolDock(
                         ToolButtonsGroup(
                             brushConfig = brushConfig,
                             isVertical = false,
+                            isDarkTheme = isDarkTheme,
                             onSelectTool = onSelectTool,
                             onOpenSettings = onOpenSettings
                         )
@@ -403,7 +417,7 @@ fun FloatingToolDock(
                             Icon(
                                 imageVector = Icons.Filled.SwapVert,
                                 contentDescription = "Függőleges elrendezés",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -417,7 +431,7 @@ fun FloatingToolDock(
                             Icon(
                                 imageVector = Icons.Filled.UnfoldLess,
                                 contentDescription = "Eszköztár összecsukása",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -431,6 +445,7 @@ fun FloatingToolDock(
 @Composable
 private fun CollapsedDockContent(
     isVertical: Boolean,
+    isDarkTheme: Boolean,
     brushConfig: BrushConfig,
     lastDrawingTool: BrushToolType,
     lastEraserTool: BrushToolType,
@@ -463,7 +478,7 @@ private fun CollapsedDockContent(
     val content: @Composable () -> Unit = {
         DockDragHandle(modifier = dragHandleModifier)
         DockToolIconButton(
-            icon = iconForTool(activePenTool),
+            icon = iconForTool(activePenTool, isDarkTheme),
             contentDescription = activePenTool.displayName,
             selected = isPenSelected,
             accentDotColor = accentColor,
@@ -472,7 +487,7 @@ private fun CollapsedDockContent(
             onLongClick = { onOpenToolSettings(activePenTool) }
         )
         DockToolIconButton(
-            icon = iconForTool(activeEraser),
+            icon = iconForTool(activeEraser, isDarkTheme),
             contentDescription = activeEraser.displayName,
             selected = isEraserSelected,
             accentDotColor = null,
@@ -489,6 +504,11 @@ private fun CollapsedDockContent(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.Undo,
                 contentDescription = "Visszavonás",
+                tint = if (canUndo) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                },
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -544,21 +564,22 @@ private fun DockDragHandle(modifier: Modifier = Modifier) {
     }
 }
 
-private fun iconForTool(toolType: BrushToolType): ImageVector = when (toolType) {
-    BrushToolType.FOUNTAIN_PEN -> StylusIcons.FountainPen
-    BrushToolType.BALLPOINT_PEN -> StylusIcons.BallpointPen
-    BrushToolType.PENCIL -> StylusIcons.Pencil
-    BrushToolType.HIGHLIGHTER -> StylusIcons.Highlighter
-    BrushToolType.CLOZE_TAPE -> StylusIcons.ClozeTape
-    BrushToolType.VECTOR_ERASER -> StylusIcons.VectorEraser
-    BrushToolType.PRECISION_ERASER -> StylusIcons.PrecisionEraser
-    BrushToolType.LASSO -> StylusIcons.Lasso
+private fun iconForTool(toolType: BrushToolType, isDarkTheme: Boolean = false): ImageVector = when (toolType) {
+    BrushToolType.FOUNTAIN_PEN -> StylusIcons.fountainPen(isDarkTheme)
+    BrushToolType.BALLPOINT_PEN -> StylusIcons.ballpointPen(isDarkTheme)
+    BrushToolType.PENCIL -> StylusIcons.pencil(isDarkTheme)
+    BrushToolType.HIGHLIGHTER -> StylusIcons.highlighter(isDarkTheme)
+    BrushToolType.CLOZE_TAPE -> StylusIcons.clozeTape(isDarkTheme)
+    BrushToolType.VECTOR_ERASER -> StylusIcons.vectorEraser(isDarkTheme)
+    BrushToolType.PRECISION_ERASER -> StylusIcons.precisionEraser(isDarkTheme)
+    BrushToolType.LASSO -> StylusIcons.lasso(isDarkTheme)
 }
 
 @Composable
 private fun ToolButtonsGroup(
     brushConfig: BrushConfig,
     isVertical: Boolean,
+    isDarkTheme: Boolean,
     onSelectTool: (BrushToolType) -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -584,7 +605,7 @@ private fun ToolButtonsGroup(
         }
         val eraserTint = if (tool.isEraser && selected) surfacePalette.eraserAccent else null
         DockToolIconButton(
-            icon = iconForTool(tool),
+            icon = iconForTool(tool, isDarkTheme),
             contentDescription = tool.displayName,
             selected = selected,
             accentDotColor = dotColor,
@@ -611,6 +632,11 @@ private fun ToolButtonsGroup(
             shape = RoundedCornerShape(14.dp)
         )
     ) {
+        val swatchBorderColor = if (isDarkTheme) {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+        }
         if (isVertical) {
             Column(
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
@@ -622,7 +648,7 @@ private fun ToolButtonsGroup(
                         .size(20.dp)
                         .clip(CircleShape)
                         .background(activeInkColor)
-                        .border(1.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), CircleShape)
+                        .border(1.5.dp, swatchBorderColor, CircleShape)
                 )
                 Text(
                     text = if (brushConfig.toolType.isEraser) {
@@ -646,7 +672,7 @@ private fun ToolButtonsGroup(
                         .size(18.dp)
                         .clip(CircleShape)
                         .background(activeInkColor)
-                        .border(1.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), CircleShape)
+                        .border(1.5.dp, swatchBorderColor, CircleShape)
                 )
                 Text(
                     text = if (brushConfig.toolType.isEraser) {
@@ -694,6 +720,9 @@ private fun ActionButtonsGroup(
     onToggleDebugOverlay: () -> Unit,
     onToggleFullScreen: () -> Unit
 ) {
+    val actionIconTint = MaterialTheme.colorScheme.onSurface
+    val disabledIconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+
     IconButton(
         onClick = onUndo,
         enabled = canUndo,
@@ -702,6 +731,7 @@ private fun ActionButtonsGroup(
         Icon(
             imageVector = Icons.AutoMirrored.Filled.Undo,
             contentDescription = "Visszavonás",
+            tint = if (canUndo) actionIconTint else disabledIconTint,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -713,6 +743,7 @@ private fun ActionButtonsGroup(
         Icon(
             imageVector = Icons.AutoMirrored.Filled.Redo,
             contentDescription = "Újra",
+            tint = if (canRedo) actionIconTint else disabledIconTint,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -725,7 +756,7 @@ private fun ActionButtonsGroup(
         onLongClick = onOpenShapes
     )
     DockToolIconButton(
-        icon = StylusIcons.TableGrid,
+        icon = StylusIcons.tableGrid(isDarkTheme),
         contentDescription = "Táblázat beszúrása",
         selected = false,
         preserveIconColors = true,
@@ -734,7 +765,7 @@ private fun ActionButtonsGroup(
         testTag = "dock_table_button"
     )
     DockToolIconButton(
-        icon = StylusIcons.InsertImage,
+        icon = StylusIcons.insertImage(isDarkTheme),
         contentDescription = "Kép beszúrása",
         selected = false,
         preserveIconColors = true,
@@ -742,7 +773,7 @@ private fun ActionButtonsGroup(
         onLongClick = onInsertImage
     )
     DockToolIconButton(
-        icon = StylusIcons.CodeBlock,
+        icon = StylusIcons.codeBlock(isDarkTheme),
         contentDescription = "Beágyazott kódblokk",
         selected = isCodeBlockPlaceMode,
         preserveIconColors = true,
@@ -758,7 +789,7 @@ private fun ActionButtonsGroup(
         Icon(
             imageVector = Icons.Filled.Straighten,
             contentDescription = "Mágneses vonalzó",
-            tint = if (isRulerVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (isRulerVisible) MaterialTheme.colorScheme.primary else actionIconTint,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -771,7 +802,7 @@ private fun ActionButtonsGroup(
         Icon(
             imageVector = Icons.Filled.AddComment,
             contentDescription = "Margó-megjegyzés beszúrása",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = actionIconTint,
             modifier = Modifier.size(19.dp)
         )
     }
@@ -784,7 +815,7 @@ private fun ActionButtonsGroup(
         Icon(
             imageVector = Icons.Filled.EditNote,
             contentDescription = "Piszkozat fül ki/be",
-            tint = if (isScratchpadTabVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (isScratchpadTabVisible) MaterialTheme.colorScheme.primary else actionIconTint,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -795,6 +826,7 @@ private fun ActionButtonsGroup(
         Icon(
             imageVector = Icons.Filled.FitScreen,
             contentDescription = "Oldal illesztése",
+            tint = actionIconTint,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -805,6 +837,7 @@ private fun ActionButtonsGroup(
         Icon(
             imageVector = Icons.Filled.Description,
             contentDescription = "Papír sablon és vászonmód",
+            tint = actionIconTint,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -815,6 +848,7 @@ private fun ActionButtonsGroup(
         Icon(
             imageVector = if (isDarkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
             contentDescription = "Téma váltása",
+            tint = if (isDarkTheme) Color(0xFFFBBF24) else actionIconTint,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -858,7 +892,7 @@ private fun DockToolIconButton(
         preserveIconColors -> Color.Unspecified
         selected && selectedTintOverride != null -> selectedTintOverride
         selected -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.onSurface
     }
     val selectedBorderColor = selectedTintOverride ?: MaterialTheme.colorScheme.primary
 
@@ -895,7 +929,7 @@ private fun DockToolIconButton(
                     .size(7.dp)
                     .clip(CircleShape)
                     .background(accentDotColor)
-                    .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), CircleShape)
             )
         }
     }

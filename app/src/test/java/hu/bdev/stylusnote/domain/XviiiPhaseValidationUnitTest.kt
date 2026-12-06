@@ -3,7 +3,9 @@ package hu.bdev.stylusnote.domain
 import hu.bdev.stylusnote.core.ai.FormattedTextLayoutBlock
 import hu.bdev.stylusnote.core.ai.HandwritingFormatGeometry
 import hu.bdev.stylusnote.core.hardware.StylusPointSample
+import hu.bdev.stylusnote.core.hardware.buildRulerLineSamples
 import hu.bdev.stylusnote.core.hardware.sanitizeBatchStrokeSamples
+import hu.bdev.stylusnote.core.math.DocPoint
 import hu.bdev.stylusnote.core.math.DocRect
 import hu.bdev.stylusnote.core.math.HoverPeekResolver
 import hu.bdev.stylusnote.core.math.HoverPeekTarget
@@ -319,5 +321,42 @@ class XviiiPhaseValidationUnitTest {
         val redoRes = holder.redoWithAction()
         assertNotNull(redoRes.action)
         assertEquals(2, holder.allPageObjects().size)
+    }
+
+    @Test
+    fun calloutVibrantBadgeResolverReplacesBlackAndGrayWithCheerfulAmber() {
+        val amber = PageObject.InkCalloutObject.CHEERFUL_AMBER_BADGE_ARGB
+        assertEquals(amber, PageObject.InkCalloutObject.resolveVibrantBadgeColor(0xFF1E232A.toInt()))
+        assertEquals(amber, PageObject.InkCalloutObject.resolveVibrantBadgeColor(0xFF334155.toInt()))
+        assertEquals(amber, PageObject.InkCalloutObject.resolveVibrantBadgeColor(0xFF000000.toInt()))
+        assertEquals(amber, PageObject.InkCalloutObject.resolveVibrantBadgeColor(0xFFFFFFFF.toInt()))
+
+        val skyBlue = 0xFF0EA5E9.toInt()
+        assertEquals(skyBlue, PageObject.InkCalloutObject.resolveVibrantBadgeColor(skyBlue))
+        val emerald = 0xFF10B981.toInt()
+        assertEquals(emerald, PageObject.InkCalloutObject.resolveVibrantBadgeColor(emerald))
+    }
+
+    @Test
+    fun rulerStraightLineSampleBuilderGuaranteesMonotonicTimestampsAndNonZeroSpan() {
+        val longSamples = buildRulerLineSamples(
+            startPt = DocPoint(100f, 150f),
+            endPt = DocPoint(340f, 150f)
+        )
+        assertTrue(longSamples.size >= 10)
+        assertEquals(100f, longSamples.first().xPt, 0.01f)
+        assertEquals(340f, longSamples.last().xPt, 0.01f)
+        for (i in 1 until longSamples.size) {
+            assertTrue(longSamples[i].elapsedTimeMillis > longSamples[i - 1].elapsedTimeMillis)
+        }
+
+        // Degenerate zero-length tap still yields >= 2 monotonic finite samples
+        val tapSamples = buildRulerLineSamples(
+            startPt = DocPoint(200f, 200f),
+            endPt = DocPoint(200f, 200f)
+        )
+        assertTrue(tapSamples.size >= 2)
+        assertTrue(tapSamples.last().elapsedTimeMillis > tapSamples.first().elapsedTimeMillis)
+        assertTrue(tapSamples.last().xPt > tapSamples.first().xPt)
     }
 }

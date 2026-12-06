@@ -2,9 +2,11 @@ package hu.bdev.stylusnote.ui.canvas
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import hu.bdev.stylusnote.core.code.CodeSyntaxHighlighter
 import hu.bdev.stylusnote.core.math.ColorLuminanceInverter
@@ -496,29 +498,46 @@ object InkCalloutCanvasRenderer {
     ) {
         val rect = RectF(obj.bounds.leftPt, obj.bounds.topPt, obj.bounds.rightPt, obj.bounds.bottomPt)
         if (rect.width() < 8f || rect.height() < 8f) return
-        val baseColor = if (isOledMode) {
-            ColorLuminanceInverter.invertArgbLuminance(obj.badgeColorArgb)
-        } else {
-            obj.badgeColorArgb
-        }
+
+        // Keep saturated badge colors vivid in both Light and OLED modes; map dark/gray legacy badges to amber.
+        val vibrantBase = PageObject.InkCalloutObject.resolveVibrantBadgeColor(obj.badgeColorArgb)
+        val topHighlightColor = lightenArgb(vibrantBase, 0.30f)
+        val rimDarkColor = darkenArgb(vibrantBase, 0.24f)
+
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = if (isOledMode) 0x55000000 else 0x220F172A
+            color = if (isOledMode) 0x66000000 else 0x260F172A
         }
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = baseColor
-            alpha = if (isOledMode) 230 else 235
+            shader = LinearGradient(
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+                topHighlightColor,
+                vibrantBase,
+                Shader.TileMode.CLAMP
+            )
         }
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0x55FFFFFF
+        }
+        val outerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 1.1f
-            color = if (isOledMode) 0xFFE2E8F0.toInt() else 0xFFFFFFFF.toInt()
-            alpha = 210
+            strokeWidth = 1.25f
+            color = if (isOledMode) 0xFFF8FAFC.toInt() else rimDarkColor
+            alpha = if (isOledMode) 235 else 175
+        }
+        val innerWhiteRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 0.85f
+            color = 0x99FFFFFF.toInt()
         }
         val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = (minOf(rect.width(), rect.height()) * 0.085f).coerceIn(1.1f, 2.0f)
+            strokeWidth = (minOf(rect.width(), rect.height()) * 0.095f).coerceIn(1.2f, 2.2f)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
             color = 0xFFFFFFFF.toInt()
@@ -531,28 +550,39 @@ object InkCalloutCanvasRenderer {
         val cx = rect.centerX()
         val cy = rect.centerY()
         val s = minOf(rect.width(), rect.height())
-        val shadowOffset = (s * 0.06f).coerceIn(0.8f, 1.8f)
+        val shadowOffset = (s * 0.07f).coerceIn(0.9f, 2.0f)
 
         when (obj.badgeStyle) {
             PageObject.CalloutBadgeStyle.BUBBLE -> {
-                val r = (s * 0.28f).coerceIn(3.5f, 8f)
-                val body = RectF(rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - s * 0.12f)
-                val tailPath = Path().apply {
+                val r = (s * 0.30f).coerceIn(4f, 8.5f)
+                val body = RectF(rect.left + 0.6f, rect.top + 0.6f, rect.right - 0.6f, rect.bottom - s * 0.14f)
+                val bubblePath = Path().apply {
+                    addRoundRect(body, r, r, Path.Direction.CW)
                     val tailX = body.left + body.width() * 0.28f
-                    moveTo(tailX, body.bottom - 1f)
-                    lineTo(tailX - s * 0.12f, rect.bottom - 0.5f)
-                    lineTo(tailX + s * 0.18f, body.bottom - 1f)
+                    moveTo(tailX, body.bottom - 1.2f)
+                    lineTo(tailX - s * 0.13f, rect.bottom - 0.5f)
+                    lineTo(tailX + s * 0.19f, body.bottom - 1.2f)
                     close()
                 }
-                val shadowRect = RectF(body).apply { offset(0f, shadowOffset) }
-                canvas.drawRoundRect(shadowRect, r, r, shadowPaint)
-                canvas.drawRoundRect(body, r, r, fillPaint)
-                canvas.drawPath(tailPath, fillPaint)
-                canvas.drawRoundRect(body, r, r, strokePaint)
+                canvas.save()
+                canvas.translate(0f, shadowOffset)
+                canvas.drawPath(bubblePath, shadowPaint)
+                canvas.restore()
 
-                val padX = body.width() * 0.25f
-                val y1 = body.top + body.height() * 0.38f
-                val y2 = body.top + body.height() * 0.64f
+                canvas.drawPath(bubblePath, fillPaint)
+                val sheenRect = RectF(
+                    body.left + body.width() * 0.12f,
+                    body.top + body.height() * 0.09f,
+                    body.right - body.width() * 0.12f,
+                    body.top + body.height() * 0.36f
+                )
+                canvas.drawRoundRect(sheenRect, r * 0.6f, r * 0.6f, glossPaint)
+                canvas.drawRoundRect(body, r, r, innerWhiteRingPaint)
+                canvas.drawPath(bubblePath, outerBorderPaint)
+
+                val padX = body.width() * 0.24f
+                val y1 = body.top + body.height() * 0.40f
+                val y2 = body.top + body.height() * 0.65f
                 canvas.drawLine(body.left + padX, y1, body.right - padX, y1, glyphPaint)
                 canvas.drawLine(body.left + padX, y2, body.right - padX * 1.35f, y2, glyphPaint)
             }
@@ -560,14 +590,16 @@ object InkCalloutCanvasRenderer {
                 val rad = s * 0.44f
                 canvas.drawCircle(cx, cy + shadowOffset, rad, shadowPaint)
                 canvas.drawCircle(cx, cy, rad, fillPaint)
-                canvas.drawCircle(cx, cy, rad, strokePaint)
+                canvas.drawCircle(cx, cy - rad * 0.32f, rad * 0.55f, glossPaint)
+                canvas.drawCircle(cx, cy, (rad - 0.9f).coerceAtLeast(1f), innerWhiteRingPaint)
+                canvas.drawCircle(cx, cy, rad, outerBorderPaint)
                 val headR = s * 0.16f
                 canvas.drawCircle(cx, cy - s * 0.08f, headR, glyphFill)
-                canvas.drawLine(cx, cy + s * 0.04f, cx, cy + s * 0.26f, glyphPaint)
+                canvas.drawLine(cx, cy + s * 0.04f, cx, cy + s * 0.27f, glyphPaint)
             }
             PageObject.CalloutBadgeStyle.BOOKMARK -> {
-                val insetX = rect.width() * 0.14f
-                val insetY = rect.height() * 0.08f
+                val insetX = rect.width() * 0.13f
+                val insetY = rect.height() * 0.07f
                 val l = rect.left + insetX
                 val r = rect.right - insetX
                 val t = rect.top + insetY
@@ -585,18 +617,21 @@ object InkCalloutCanvasRenderer {
                 canvas.drawPath(ribbon, shadowPaint)
                 canvas.restore()
                 canvas.drawPath(ribbon, fillPaint)
-                canvas.drawPath(ribbon, strokePaint)
-                val innerPad = (r - l) * 0.24f
-                canvas.drawLine(l + innerPad, t + (b - t) * 0.34f, r - innerPad, t + (b - t) * 0.34f, glyphPaint)
+                canvas.drawPath(ribbon, outerBorderPaint)
+                val innerPad = (r - l) * 0.23f
+                canvas.drawLine(l + innerPad, t + (b - t) * 0.32f, r - innerPad, t + (b - t) * 0.32f, glyphPaint)
+                canvas.drawLine(l + innerPad, t + (b - t) * 0.52f, r - innerPad * 1.3f, t + (b - t) * 0.52f, glyphPaint)
             }
             PageObject.CalloutBadgeStyle.STAR -> {
                 val rad = s * 0.44f
                 canvas.drawCircle(cx, cy + shadowOffset, rad, shadowPaint)
                 canvas.drawCircle(cx, cy, rad, fillPaint)
-                canvas.drawCircle(cx, cy, rad, strokePaint)
+                canvas.drawCircle(cx, cy - rad * 0.32f, rad * 0.55f, glossPaint)
+                canvas.drawCircle(cx, cy, (rad - 0.9f).coerceAtLeast(1f), innerWhiteRingPaint)
+                canvas.drawCircle(cx, cy, rad, outerBorderPaint)
                 val starPath = Path()
-                val outerR = s * 0.25f
-                val innerR = outerR * 0.44f
+                val outerR = s * 0.26f
+                val innerR = outerR * 0.45f
                 for (i in 0 until 10) {
                     val angle = (-PI / 2.0 + i * PI / 5.0)
                     val radius = if (i % 2 == 0) outerR else innerR
@@ -609,21 +644,37 @@ object InkCalloutCanvasRenderer {
             }
         }
 
-        // Small crisp dot in top-right corner when note contains handwritten ink strokes
+        // Cheerful emerald badge dot in top-right corner when note contains handwritten ink strokes
         if (obj.strokes.isNotEmpty()) {
-            val dotR = (s * 0.12f).coerceIn(2.0f, 3.6f)
-            val dotX = rect.right - dotR * 1.1f
-            val dotY = rect.top + dotR * 1.1f
+            val dotR = (s * 0.13f).coerceIn(2.2f, 3.8f)
+            val dotX = rect.right - dotR * 1.05f
+            val dotY = rect.top + dotR * 1.05f
             val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
                 color = 0xFFFFFFFF.toInt()
             }
             val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
-                color = 0xFFF59E0B.toInt()
+                color = 0xFF10B981.toInt()
             }
-            canvas.drawCircle(dotX, dotY, dotR + 0.8f, ringPaint)
+            canvas.drawCircle(dotX, dotY, dotR + 0.9f, ringPaint)
             canvas.drawCircle(dotX, dotY, dotR, dotPaint)
         }
+    }
+
+    private fun lightenArgb(argb: Int, factor: Float): Int {
+        val a = Color.alpha(argb)
+        val r = (Color.red(argb) + (255 - Color.red(argb)) * factor).toInt().coerceIn(0, 255)
+        val g = (Color.green(argb) + (255 - Color.green(argb)) * factor).toInt().coerceIn(0, 255)
+        val b = (Color.blue(argb) + (255 - Color.blue(argb)) * factor).toInt().coerceIn(0, 255)
+        return Color.argb(a, r, g, b)
+    }
+
+    private fun darkenArgb(argb: Int, factor: Float): Int {
+        val a = Color.alpha(argb)
+        val r = (Color.red(argb) * (1f - factor)).toInt().coerceIn(0, 255)
+        val g = (Color.green(argb) * (1f - factor)).toInt().coerceIn(0, 255)
+        val b = (Color.blue(argb) * (1f - factor)).toInt().coerceIn(0, 255)
+        return Color.argb(a, r, g, b)
     }
 }

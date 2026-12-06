@@ -31,9 +31,10 @@ object StylusIcons {
     private val lassoPrimaryBrush = SolidColor(Color(0xFF0EA5E9))
     private val lassoAccentBrush = SolidColor(Color(0xFF2563EB))
 
-    val FountainPen: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "FountainPen",
+    private fun buildFountainPen(dark: Boolean): ImageVector {
+        val outerOutline = SolidColor(if (dark) Color(0xFFCBD5E1) else Color(0xFF334155))
+        return ImageVector.Builder(
+            name = if (dark) "FountainPenDark" else "FountainPen",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
@@ -42,7 +43,7 @@ object StylusIcons {
             // Nib metallic body & outline
             path(
                 fill = sleeveFillBrush,
-                stroke = inkOutlineBrush,
+                stroke = outerOutline,
                 strokeLineWidth = 1.5f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
@@ -56,8 +57,8 @@ object StylusIcons {
             }
             // Royal-blue StarNote collar & grip section
             path(
-                fill = fountainCollarBrush,
-                stroke = inkOutlineBrush,
+                fill = if (dark) SolidColor(Color(0xFF60A5FA)) else fountainCollarBrush,
+                stroke = outerOutline,
                 strokeLineWidth = 1.5f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
@@ -68,7 +69,7 @@ object StylusIcons {
                 lineTo(17.8f, 12.2f)
                 close()
             }
-            // Nib split slit
+            // Nib split slit (stays dark on bright metallic nib body)
             path(
                 fill = null,
                 stroke = inkDarkBrush,
@@ -88,17 +89,22 @@ object StylusIcons {
         }.build()
     }
 
-    val BallpointPen: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "BallpointPen",
+    val FountainPen: ImageVector by lazy { buildFountainPen(dark = false) }
+    private val FountainPenDark: ImageVector by lazy { buildFountainPen(dark = true) }
+    fun fountainPen(darkTheme: Boolean): ImageVector = if (darkTheme) FountainPenDark else FountainPen
+
+    private fun buildBallpointPen(dark: Boolean): ImageVector {
+        val inkStroke = SolidColor(if (dark) Color(0xFFE2E8F0) else Color.Black)
+        return ImageVector.Builder(
+            name = if (dark) "BallpointPenDark" else "BallpointPen",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f
         ).apply {
             path(
-                fill = null,
-                stroke = strokeBrush,
+                fill = if (dark) SolidColor(Color(0xFF1E3A5F)) else null,
+                stroke = inkStroke,
                 strokeLineWidth = 1.75f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
@@ -109,27 +115,30 @@ object StylusIcons {
                 lineTo(3.8f, 20.2f)
                 lineTo(5.2f, 15.2f)
                 close()
-                // Tip seam line
                 moveTo(5.6f, 14.8f)
                 lineTo(9.2f, 18.4f)
-                // Clip & cap ring
                 moveTo(14.3f, 6.1f)
                 lineTo(17.9f, 9.7f)
             }
         }.build()
     }
 
-    val Pencil: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "Pencil",
+    val BallpointPen: ImageVector by lazy { buildBallpointPen(dark = false) }
+    private val BallpointPenDark: ImageVector by lazy { buildBallpointPen(dark = true) }
+    fun ballpointPen(darkTheme: Boolean): ImageVector = if (darkTheme) BallpointPenDark else BallpointPen
+
+    private fun buildPencil(dark: Boolean): ImageVector {
+        val inkStroke = SolidColor(if (dark) Color(0xFFE2E8F0) else Color.Black)
+        return ImageVector.Builder(
+            name = if (dark) "PencilDark" else "Pencil",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f
         ).apply {
             path(
-                fill = null,
-                stroke = strokeBrush,
+                fill = if (dark) SolidColor(Color(0xFF3F2E12)) else null,
+                stroke = inkStroke,
                 strokeLineWidth = 1.75f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
@@ -140,25 +149,27 @@ object StylusIcons {
                 lineTo(3.5f, 20.5f)
                 lineTo(5.5f, 15.5f)
                 close()
-                // Graphite lead tip mark
                 moveTo(4.4f, 18.2f)
                 lineTo(5.8f, 19.6f)
-                // Fluted body centerline
                 moveTo(7.0f, 17.0f)
                 lineTo(19.0f, 5.0f)
             }
         }.build()
     }
 
-    val Highlighter: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "Highlighter",
+    val Pencil: ImageVector by lazy { buildPencil(dark = false) }
+    private val PencilDark: ImageVector by lazy { buildPencil(dark = true) }
+    fun pencil(darkTheme: Boolean): ImageVector = if (darkTheme) PencilDark else Pencil
+
+    private fun buildHighlighter(dark: Boolean): ImageVector {
+        val outerOutline = SolidColor(if (dark) Color(0xFFE2E8F0) else Color(0xFF334155))
+        return ImageVector.Builder(
+            name = if (dark) "HighlighterDark" else "Highlighter",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f
         ).apply {
-            // Glowing amber underline swipe
             path(
                 fill = null,
                 stroke = highlighterSwipeBrush,
@@ -168,10 +179,9 @@ object StylusIcons {
                 moveTo(3.6f, 20.6f)
                 lineTo(15.2f, 20.6f)
             }
-            // Wide marker barrel
             path(
                 fill = highlighterBodyBrush,
-                stroke = inkOutlineBrush,
+                stroke = outerOutline,
                 strokeLineWidth = 1.5f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
@@ -182,10 +192,9 @@ object StylusIcons {
                 lineTo(5.4f, 12.6f)
                 close()
             }
-            // Amber chisel tip
             path(
                 fill = highlighterTipBrush,
-                stroke = inkOutlineBrush,
+                stroke = outerOutline,
                 strokeLineWidth = 1.5f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
@@ -199,21 +208,23 @@ object StylusIcons {
         }.build()
     }
 
-    /**
-     * StarNote two-tone coral & white block eraser for precision pixel/split erasing.
-     */
-    val PrecisionEraser: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "PrecisionEraser",
+    val Highlighter: ImageVector by lazy { buildHighlighter(dark = false) }
+    private val HighlighterDark: ImageVector by lazy { buildHighlighter(dark = true) }
+    fun highlighter(darkTheme: Boolean): ImageVector = if (darkTheme) HighlighterDark else Highlighter
+
+    private fun buildPrecisionEraser(dark: Boolean): ImageVector {
+        val outerOutline = SolidColor(if (dark) Color(0xFFCBD5E1) else Color(0xFF334155))
+        val baselineStroke = SolidColor(if (dark) Color(0xFF94A3B8) else Color(0xFF64748B))
+        return ImageVector.Builder(
+            name = if (dark) "PrecisionEraserDark" else "PrecisionEraser",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f
         ).apply {
-            // Lower white paper sleeve
             path(
                 fill = sleeveFillBrush,
-                stroke = inkOutlineBrush,
+                stroke = outerOutline,
                 strokeLineWidth = 1.5f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
@@ -226,10 +237,9 @@ object StylusIcons {
                 lineTo(4.0f, 17.9f)
                 close()
             }
-            // Coral red rubber eraser top
             path(
                 fill = eraserCoralBrush,
-                stroke = inkOutlineBrush,
+                stroke = outerOutline,
                 strokeLineWidth = 1.5f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
@@ -240,10 +250,9 @@ object StylusIcons {
                 lineTo(15.0f, 15.0f)
                 close()
             }
-            // Clean precision baseline under the eraser
             path(
                 fill = null,
-                stroke = eraserRuleBrush,
+                stroke = baselineStroke,
                 strokeLineWidth = 1.6f,
                 strokeLineCap = StrokeCap.Round
             ) {
@@ -254,20 +263,24 @@ object StylusIcons {
     }
 
     /**
-     * Whole-stroke eraser: StarNote coral block eraser plus sky-blue dashed erased stroke cue.
+     * StarNote two-tone coral & white block eraser for precision pixel/split erasing.
      */
-    val VectorEraser: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "VectorEraser",
+    val PrecisionEraser: ImageVector by lazy { buildPrecisionEraser(dark = false) }
+    private val PrecisionEraserDark: ImageVector by lazy { buildPrecisionEraser(dark = true) }
+    fun precisionEraser(darkTheme: Boolean): ImageVector = if (darkTheme) PrecisionEraserDark else PrecisionEraser
+
+    private fun buildVectorEraser(dark: Boolean): ImageVector {
+        val outerOutline = SolidColor(if (dark) Color(0xFFCBD5E1) else Color(0xFF334155))
+        return ImageVector.Builder(
+            name = if (dark) "VectorEraserDark" else "VectorEraser",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f
         ).apply {
-            // Lower paper sleeve
             path(
                 fill = sleeveFillBrush,
-                stroke = inkOutlineBrush,
+                stroke = outerOutline,
                 strokeLineWidth = 1.5f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
@@ -280,10 +293,9 @@ object StylusIcons {
                 lineTo(3.8f, 16.4f)
                 close()
             }
-            // Coral rubber head
             path(
                 fill = eraserCoralBrush,
-                stroke = inkOutlineBrush,
+                stroke = outerOutline,
                 strokeLineWidth = 1.5f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
@@ -294,10 +306,9 @@ object StylusIcons {
                 lineTo(14.2f, 14.0f)
                 close()
             }
-            // Sky-blue dashed vector stroke fragments below
             path(
                 fill = null,
-                stroke = vectorSweepBrush,
+                stroke = if (dark) SolidColor(Color(0xFF38BDF8)) else vectorSweepBrush,
                 strokeLineWidth = 1.85f,
                 strokeLineCap = StrokeCap.Round
             ) {
@@ -312,11 +323,17 @@ object StylusIcons {
     }
 
     /**
-     * True dashed freeform loop lasso in sky-blue/indigo matching StarNote IMG_2724.
+     * Whole-stroke eraser: StarNote coral block eraser plus sky-blue dashed erased stroke cue.
      */
-    val Lasso: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "Lasso",
+    val VectorEraser: ImageVector by lazy { buildVectorEraser(dark = false) }
+    private val VectorEraserDark: ImageVector by lazy { buildVectorEraser(dark = true) }
+    fun vectorEraser(darkTheme: Boolean): ImageVector = if (darkTheme) VectorEraserDark else VectorEraser
+
+    private fun buildLasso(dark: Boolean): ImageVector {
+        val loopStroke = SolidColor(if (dark) Color(0xFF38BDF8) else Color(0xFF0EA5E9))
+        val tailStroke = SolidColor(if (dark) Color(0xFF93C5FD) else Color(0xFF2563EB))
+        return ImageVector.Builder(
+            name = if (dark) "LassoDark" else "Lasso",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
@@ -324,41 +341,43 @@ object StylusIcons {
         ).apply {
             path(
                 fill = null,
-                stroke = lassoPrimaryBrush,
+                stroke = loopStroke,
                 strokeLineWidth = 1.85f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
-                // Top arc dashes
                 moveTo(6.8f, 5.8f)
                 quadTo(11.8f, 3.0f, 16.8f, 5.6f)
-                // Right arc dashes
                 moveTo(19.2f, 8.2f)
                 quadTo(21.0f, 11.8f, 18.2f, 14.8f)
-                // Bottom arc dashes
                 moveTo(15.4f, 16.5f)
                 quadTo(10.5f, 18.0f, 6.2f, 15.8f)
-                // Left arc dashes
                 moveTo(4.0f, 13.4f)
                 quadTo(2.8f, 10.0f, 4.6f, 7.6f)
             }
-            // Deep indigo lasso tail & knot dot
             path(
                 fill = null,
-                stroke = lassoAccentBrush,
+                stroke = tailStroke,
                 strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round
             ) {
                 moveTo(8.0f, 17.0f)
                 quadTo(8.5f, 20.5f, 6.0f, 21.4f)
             }
-            path(fill = lassoAccentBrush) {
+            path(fill = tailStroke) {
                 moveTo(9.4f, 16.7f)
                 arcTo(1.5f, 1.5f, 0f, true, true, 6.4f, 16.7f)
                 arcTo(1.5f, 1.5f, 0f, true, true, 9.4f, 16.7f)
             }
         }.build()
     }
+
+    /**
+     * True dashed freeform loop lasso in sky-blue/indigo matching StarNote IMG_2724.
+     */
+    val Lasso: ImageVector by lazy { buildLasso(dark = false) }
+    private val LassoDark: ImageVector by lazy { buildLasso(dark = true) }
+    fun lasso(darkTheme: Boolean): ImageVector = if (darkTheme) LassoDark else Lasso
 
     /**
      * Four-point sparkle/star emblem seen on StarNote notebook belly-bands (IMG_2726/IMG_2727).
@@ -448,64 +467,61 @@ object StylusIcons {
         }.build()
     }
 
+    private fun buildInsertImage(dark: Boolean): ImageVector = ImageVector.Builder(
+        name = if (dark) "InsertImageDark" else "InsertImage",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(if (dark) Color(0xFF1E293B) else Color(0xFFF8FAFC))
+        ) {
+            moveTo(3.5f, 4.5f)
+            lineTo(20.5f, 4.5f)
+            lineTo(20.5f, 19.5f)
+            lineTo(3.5f, 19.5f)
+            close()
+        }
+        path(fill = SolidColor(Color(0xFFFBBF24))) {
+            moveTo(10.0f, 9.0f)
+            arcTo(1.9f, 1.9f, 0f, isMoreThanHalf = true, isPositiveArc = false, 6.2f, 9.0f)
+            arcTo(1.9f, 1.9f, 0f, isMoreThanHalf = true, isPositiveArc = false, 10.0f, 9.0f)
+            close()
+        }
+        path(fill = SolidColor(Color(0xFF34D399))) {
+            moveTo(10.2f, 19.0f)
+            lineTo(15.6f, 11.2f)
+            lineTo(20.2f, 19.0f)
+            close()
+        }
+        path(fill = SolidColor(Color(0xFF14B8A6))) {
+            moveTo(3.8f, 19.0f)
+            lineTo(8.6f, 13.4f)
+            lineTo(13.8f, 19.0f)
+            close()
+        }
+        path(
+            fill = null,
+            stroke = SolidColor(if (dark) Color(0xFFCBD5E1) else Color(0xFF475569)),
+            strokeLineWidth = 1.65f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(3.5f, 4.5f)
+            lineTo(20.5f, 4.5f)
+            lineTo(20.5f, 19.5f)
+            lineTo(3.5f, 19.5f)
+            close()
+        }
+    }.build()
+
     /**
      * StarNote colored gallery photo-insert icon (framed landscape with sun & mountains).
      */
-    val InsertImage: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "InsertImage",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f
-        ).apply {
-            // Card sky background
-            path(
-                fill = SolidColor(Color(0xFFF8FAFC))
-            ) {
-                moveTo(3.5f, 4.5f)
-                lineTo(20.5f, 4.5f)
-                lineTo(20.5f, 19.5f)
-                lineTo(3.5f, 19.5f)
-                close()
-            }
-            // Warm sun circle
-            path(fill = SolidColor(Color(0xFFF59E0B))) {
-                moveTo(10.0f, 9.0f)
-                arcTo(1.9f, 1.9f, 0f, isMoreThanHalf = true, isPositiveArc = false, 6.2f, 9.0f)
-                arcTo(1.9f, 1.9f, 0f, isMoreThanHalf = true, isPositiveArc = false, 10.0f, 9.0f)
-                close()
-            }
-            // Distant emerald mountain
-            path(fill = SolidColor(Color(0xFF10B981))) {
-                moveTo(10.2f, 19.0f)
-                lineTo(15.6f, 11.2f)
-                lineTo(20.2f, 19.0f)
-                close()
-            }
-            // Foreground teal mountain
-            path(fill = SolidColor(Color(0xFF0D9488))) {
-                moveTo(3.8f, 19.0f)
-                lineTo(8.6f, 13.4f)
-                lineTo(13.8f, 19.0f)
-                close()
-            }
-            // Crisp slate border frame
-            path(
-                fill = null,
-                stroke = SolidColor(Color(0xFF475569)),
-                strokeLineWidth = 1.65f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(3.5f, 4.5f)
-                lineTo(20.5f, 4.5f)
-                lineTo(20.5f, 19.5f)
-                lineTo(3.5f, 19.5f)
-                close()
-            }
-        }.build()
-    }
+    val InsertImage: ImageVector by lazy { buildInsertImage(dark = false) }
+    private val InsertImageDark: ImageVector by lazy { buildInsertImage(dark = true) }
+    fun insertImage(darkTheme: Boolean): ImageVector = if (darkTheme) InsertImageDark else InsertImage
 
     /**
      * Whole-notebook handwriting-to-text OCR icon (`A` + scan corner brackets).
@@ -548,168 +564,165 @@ object StylusIcons {
         }.build()
     }
 
+    private fun buildClozeTape(dark: Boolean): ImageVector = ImageVector.Builder(
+        name = if (dark) "ClozeTapeDark" else "ClozeTape",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(Color(0xFFFDE68A)),
+            stroke = SolidColor(if (dark) Color(0xFFF59E0B) else Color(0xFFD97706)),
+            strokeLineWidth = 1.5f,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(3.2f, 14.2f)
+            lineTo(15.2f, 4.4f)
+            lineTo(20.8f, 9.8f)
+            lineTo(8.8f, 19.6f)
+            close()
+        }
+        path(
+            fill = null,
+            stroke = SolidColor(Color(0xFFB45309)),
+            strokeLineWidth = 1.4f,
+            strokeLineCap = StrokeCap.Round
+        ) {
+            moveTo(7.4f, 10.8f)
+            lineTo(11.6f, 16.4f)
+            moveTo(11.0f, 7.8f)
+            lineTo(15.2f, 13.4f)
+            moveTo(14.6f, 5.2f)
+            lineTo(18.3f, 10.2f)
+        }
+        path(
+            fill = null,
+            stroke = SolidColor(if (dark) Color(0xFFE2E8F0) else Color.Black),
+            strokeLineWidth = 1.6f,
+            strokeLineCap = StrokeCap.Round
+        ) {
+            moveTo(13.5f, 19.5f)
+            lineTo(20.5f, 19.5f)
+        }
+    }.build()
+
     /**
      * StarNote-styled Cloze / Masking tape icon (tilted diagonal-striped amber/teal tape band).
      */
-    val ClozeTape: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ClozeTape",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f
-        ).apply {
-            // Tape body
-            path(
-                fill = SolidColor(Color(0xFFFDE68A)),
-                stroke = SolidColor(Color(0xFFD97706)),
-                strokeLineWidth = 1.5f,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(3.2f, 14.2f)
-                lineTo(15.2f, 4.4f)
-                lineTo(20.8f, 9.8f)
-                lineTo(8.8f, 19.6f)
-                close()
-            }
-            // Diagonal hatching stripes inside tape
-            path(
-                fill = null,
-                stroke = SolidColor(Color(0xFFB45309)),
-                strokeLineWidth = 1.4f,
-                strokeLineCap = StrokeCap.Round
-            ) {
-                moveTo(7.4f, 10.8f)
-                lineTo(11.6f, 16.4f)
-                moveTo(11.0f, 7.8f)
-                lineTo(15.2f, 13.4f)
-                moveTo(14.6f, 5.2f)
-                lineTo(18.3f, 10.2f)
-            }
-            // Subtle ink underline peek beneath tape
-            path(
-                fill = null,
-                stroke = strokeBrush,
-                strokeLineWidth = 1.6f,
-                strokeLineCap = StrokeCap.Round
-            ) {
-                moveTo(13.5f, 19.5f)
-                lineTo(20.5f, 19.5f)
-            }
-        }.build()
-    }
+    val ClozeTape: ImageVector by lazy { buildClozeTape(dark = false) }
+    private val ClozeTapeDark: ImageVector by lazy { buildClozeTape(dark = true) }
+    fun clozeTape(darkTheme: Boolean): ImageVector = if (darkTheme) ClozeTapeDark else ClozeTape
+
+    private fun buildCodeBlock(dark: Boolean): ImageVector = ImageVector.Builder(
+        name = if (dark) "CodeBlockDark" else "CodeBlock",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(if (dark) Color(0xFF1E293B) else Color(0xFFEFF6FF)),
+            stroke = SolidColor(if (dark) Color(0xFF94A3B8) else Color(0xFF334155)),
+            strokeLineWidth = 1.6f,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(3.5f, 4.5f)
+            lineTo(20.5f, 4.5f)
+            lineTo(20.5f, 19.5f)
+            lineTo(3.5f, 19.5f)
+            close()
+        }
+        path(
+            fill = null,
+            stroke = SolidColor(if (dark) Color(0xFFA78BFA) else Color(0xFF7C3AED)),
+            strokeLineWidth = 1.8f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(9.0f, 9.0f)
+            lineTo(6.2f, 12.0f)
+            lineTo(9.0f, 15.0f)
+        }
+        path(
+            fill = null,
+            stroke = SolidColor(if (dark) Color(0xFF38BDF8) else Color(0xFF0284C7)),
+            strokeLineWidth = 1.8f,
+            strokeLineCap = StrokeCap.Round
+        ) {
+            moveTo(13.4f, 8.2f)
+            lineTo(10.6f, 15.8f)
+        }
+        path(
+            fill = null,
+            stroke = SolidColor(if (dark) Color(0xFFA78BFA) else Color(0xFF7C3AED)),
+            strokeLineWidth = 1.8f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(15.0f, 9.0f)
+            lineTo(17.8f, 12.0f)
+            lineTo(15.0f, 15.0f)
+        }
+    }.build()
 
     /**
      * Syntax-highlighted embedded code block icon (`</>` inside monospace rounded card).
      */
-    val CodeBlock: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "CodeBlock",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f
-        ).apply {
-            path(
-                fill = SolidColor(Color(0xFFEFF6FF)),
-                stroke = SolidColor(Color(0xFF334155)),
-                strokeLineWidth = 1.6f,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(3.5f, 4.5f)
-                lineTo(20.5f, 4.5f)
-                lineTo(20.5f, 19.5f)
-                lineTo(3.5f, 19.5f)
-                close()
-            }
-            // Left `<` bracket
-            path(
-                fill = null,
-                stroke = SolidColor(Color(0xFF7C3AED)),
-                strokeLineWidth = 1.8f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(9.0f, 9.0f)
-                lineTo(6.2f, 12.0f)
-                lineTo(9.0f, 15.0f)
-            }
-            // Center `/` slash
-            path(
-                fill = null,
-                stroke = SolidColor(Color(0xFF0284C7)),
-                strokeLineWidth = 1.8f,
-                strokeLineCap = StrokeCap.Round
-            ) {
-                moveTo(13.4f, 8.2f)
-                lineTo(10.6f, 15.8f)
-            }
-            // Right `>` bracket
-            path(
-                fill = null,
-                stroke = SolidColor(Color(0xFF7C3AED)),
-                strokeLineWidth = 1.8f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(15.0f, 9.0f)
-                lineTo(17.8f, 12.0f)
-                lineTo(15.0f, 15.0f)
-            }
-        }.build()
-    }
+    val CodeBlock: ImageVector by lazy { buildCodeBlock(dark = false) }
+    private val CodeBlockDark: ImageVector by lazy { buildCodeBlock(dark = true) }
+    fun codeBlock(darkTheme: Boolean): ImageVector = if (darkTheme) CodeBlockDark else CodeBlock
+
+    private fun buildTableGrid(dark: Boolean): ImageVector = ImageVector.Builder(
+        name = if (dark) "TableGridDark" else "TableGrid",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(if (dark) Color(0xFF1E3A5F) else Color(0xFFDBEAFE)),
+            stroke = null
+        ) {
+            moveTo(4.0f, 4.5f)
+            lineTo(20.0f, 4.5f)
+            lineTo(20.0f, 9.5f)
+            lineTo(4.0f, 9.5f)
+            close()
+        }
+        path(
+            fill = null,
+            stroke = SolidColor(if (dark) Color(0xFF60A5FA) else Color(0xFF2563EB)),
+            strokeLineWidth = 1.7f,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(4.0f, 4.5f)
+            lineTo(20.0f, 4.5f)
+            lineTo(20.0f, 19.5f)
+            lineTo(4.0f, 19.5f)
+            close()
+        }
+        path(
+            fill = null,
+            stroke = SolidColor(if (dark) Color(0xFFCBD5E1) else Color(0xFF334155)),
+            strokeLineWidth = 1.4f,
+            strokeLineCap = StrokeCap.Round
+        ) {
+            moveTo(4.0f, 9.5f)
+            lineTo(20.0f, 9.5f)
+            moveTo(4.0f, 14.5f)
+            lineTo(20.0f, 14.5f)
+            moveTo(9.5f, 4.5f)
+            lineTo(9.5f, 19.5f)
+            moveTo(14.8f, 4.5f)
+            lineTo(14.8f, 19.5f)
+        }
+    }.build()
 
     /**
      * Multi-tone N × M table grid icon with highlighted header band for inserting static tables.
      */
-    val TableGrid: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "TableGrid",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f
-        ).apply {
-            // Tinted top header bar
-            path(
-                fill = SolidColor(Color(0xFFDBEAFE)),
-                stroke = null
-            ) {
-                moveTo(4.0f, 4.5f)
-                lineTo(20.0f, 4.5f)
-                lineTo(20.0f, 9.5f)
-                lineTo(4.0f, 9.5f)
-                close()
-            }
-            // Outer rounded grid frame
-            path(
-                fill = null,
-                stroke = SolidColor(Color(0xFF2563EB)),
-                strokeLineWidth = 1.7f,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(4.0f, 4.5f)
-                lineTo(20.0f, 4.5f)
-                lineTo(20.0f, 19.5f)
-                lineTo(4.0f, 19.5f)
-                close()
-            }
-            // Horizontal row dividers + vertical column dividers
-            path(
-                fill = null,
-                stroke = SolidColor(Color(0xFF334155)),
-                strokeLineWidth = 1.4f,
-                strokeLineCap = StrokeCap.Round
-            ) {
-                moveTo(4.0f, 9.5f)
-                lineTo(20.0f, 9.5f)
-                moveTo(4.0f, 14.5f)
-                lineTo(20.0f, 14.5f)
-                moveTo(9.5f, 4.5f)
-                lineTo(9.5f, 19.5f)
-                moveTo(14.8f, 4.5f)
-                lineTo(14.8f, 19.5f)
-            }
-        }.build()
-    }
+    val TableGrid: ImageVector by lazy { buildTableGrid(dark = false) }
+    private val TableGridDark: ImageVector by lazy { buildTableGrid(dark = true) }
+    fun tableGrid(darkTheme: Boolean): ImageVector = if (darkTheme) TableGridDark else TableGrid
 }

@@ -399,9 +399,14 @@ object HandwritingToLatexConverter {
         }
 
         for (record in strokes.sortedBy { it.zOrder }) {
+            val effectiveStrokePt = if (record.layer == StrokeLayerType.HIGHLIGHTER) {
+                record.sizePt
+            } else {
+                max(record.sizePt, 2.2f)
+            }
             val loops = StrokeOutlineExtractor.buildAnalyticalStrokeOutlineLoops(
                 samples = record.samples,
-                baseSizePt = record.sizePt,
+                baseSizePt = effectiveStrokePt,
                 toolType = record.brushConfig.toolType
             )
             val path = StrokeOutlineExtractor.loopsToAndroidPath(loops)
@@ -554,10 +559,10 @@ object HandwritingToLatexConverter {
     private const val LASSO_AUTO_FORMAT_SCHEMA =
         """{"type":"object","properties":{"kind":{"type":"string","enum":["formula","text","shape","scribble"]},"latex":{"type":"string"},"text":{"type":"string"},"shapeType":{"type":"string","enum":["line","rectangle","circle","ellipse","triangle","arrow"]},"startPoint":{"type":"array","items":{"type":"number"}},"endPoint":{"type":"array","items":{"type":"number"}}},"required":["kind"]}"""
     private const val PAGE_FORMAT_SCHEMA =
-        """{"type":"object","properties":{"elements":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","enum":["text","formula","shape","scribble"]},"blockRole":{"type":"string","enum":["heading","paragraph","list"]},"box":{"type":"array","items":{"type":"number"}},"text":{"type":"string"},"latex":{"type":"string"},"shapeType":{"type":"string","enum":["line","rectangle","circle","ellipse","triangle","arrow"]},"startPoint":{"type":"array","items":{"type":"number"}},"endPoint":{"type":"array","items":{"type":"number"}}},"required":["kind","box"]}}},"required":["elements"]}"""
+        """{"type":"object","properties":{"elements":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","enum":["text","formula","shape","scribble"]},"blockRole":{"type":"string","enum":["title","heading","paragraph","bullet_list","numbered_list"]},"box":{"type":"array","items":{"type":"number"}},"text":{"type":"string"},"latex":{"type":"string"},"shapeType":{"type":"string","enum":["line","rectangle","circle","ellipse","triangle","arrow"]},"startPoint":{"type":"array","items":{"type":"number"}},"endPoint":{"type":"array","items":{"type":"number"}}},"required":["kind","box"]}}},"required":["elements"]}"""
 
-    private const val LASSO_FAST_EDGE_PX = 768
-    private const val STRUCTURED_PAGE_FORMAT_EDGE_PX = 1536
+    private const val LASSO_FAST_EDGE_PX = 896
+    private const val STRUCTURED_PAGE_FORMAT_EDGE_PX = 1600
 
     /**
      * Quickly classifies and formats the active Lasso stroke selection:
@@ -912,21 +917,23 @@ object HandwritingToLatexConverter {
         val modeInstruction = when {
             textOnlyOcr ->
                 "Az oldalon látható kézzel írott szövegeket írd át pontosan ${ocrLanguage.displayName} (${ocrLanguage.bcp47Tag}) nyelven, " +
-                    "kizárólag `text` elemekként! A rajzolt ábrákat, alakzatokat és kereteket hagyd figyelmen kívül! "
+                    "kizárólag `text` elemekként, szigorú fentről lefelé, balról jobbra haladó olvasási sorrendben! " +
+                    "Egy bekezdés egymás alatti sorait fűzd össze egyetlen összefüggő szöveggé (felesleges sorvégi tördelés nélkül), " +
+                    "felsorolásnál minden tétel új sorba kerüljön (`• ` vagy `1. ` prefixszel), és a rajzolt ábrákat/kereteket hagyd figyelmen kívül! "
             formatText ->
-                "Először értelmezd az EGÉSZ oldalt összefüggő dokumentumként (${ocrLanguage.displayName} / ${ocrLanguage.bcp47Tag} nyelven)! " +
-                    "Ne darabold fel szavanként vagy soronként egymásra csúszó dobozokra: az egy címhez, egy bekezdéshez vagy egy listához tartozó " +
-                    "egymás alatti sorokat vond össze EGYETLEN koherens `text` elembe (`\n` sortöréssel elválasztva), és jelöld a szerepét a `blockRole` mezőben (`\"heading\"`, `\"paragraph\"`, vagy `\"list\"`). " +
-                    "Használj `# ` előtagot főcímeknél/alcímeknél, `• ` jelet felsorolásoknál, és ahol a kézírásban folyamat-/ok-okozati nyíl van a szövegen belül (pl. ok -> következmény), alakítsd `→` vagy `⇒` jelre! " +
-                    "Önálló matematikai egyenleteket adj vissza `formula` (LaTeX), míg önálló ábrákat/diagram-nyilakat/kereteket/vonalakat `shape` elemként! "
+                "KÖTELEZŐ SZABÁLYOK — olvasd át és értelmezd az EGÉSZ oldalt egységes dokumentumként (${ocrLanguage.displayName} / ${ocrLanguage.bcp47Tag} nyelven), " +
+                    "majd szigorú fentről lefelé / balról jobbra olvasási sorrendben add vissza az elemeket! " +
+                    "1) SZÖVEG ÖSSZEVONÁS: Soha ne darabolj szét egy mondatot vagy bekezdést külön dobozokba! Az egy bekezdéshez tartozó egymás alatti kézírott sorokat fűzd egybe EGYETLEN összefüggő szöveggé (ne tördeld meg mondat közben `\\n`-nel). " +
+                    "2) SZERKEZETI SZEREP (`blockRole`): jelöld pontosan: `\"title\"` (főcím, szövege `# ...`), `\"heading\"` (alcím, szövege `## ...`), `\"paragraph\"` (folyószöveg), `\"bullet_list\"` (felsorolás, minden pont új sorban `• ...`), vagy `\"numbered_list\"` (`1. ...`, `2. ...`). " +
+                    "3) NYILAK ÉS ÉKEZETEK: A szöveges gondolatmenetben lévő ok-okozati/folyamatnyilakat alakítsd egységesen `→`, `⇒` vagy `↔` jelre. A magyar ékezeteket (`á, é, í, ó, ö, ő, ú, ü, ű`) pontosan rekonstruáld a teljes szövegösszefüggésből! " +
+                    "4) KÉPLETEK ÉS ÁBRÁK: Csak valódi matematikai képleteket adj vissza `formula` (LaTeX), és csak önálló geometriai ábrákat/diagram-nyilakat/kereteket `shape` elemként! "
             else ->
                 "Az oldalon kizárólag a `formula` (matematikai képletek LaTeX-ben) és `shape` (ábrák, nyilak, téglalapok, körök, háromszögek, vonalak) elemeket add vissza; " +
                     "a sima kézírott folyószöveget hagyd figyelmen kívül! "
         }
 
         val commonPrecisionRules =
-            "Firkákat, átfirkált/kihúzott vonásokat, véletlen krikszkrakszokat hagyd ki (ne adj vissza belőlük semmit, vagy jelöld `scribble`-ként — NE találj ki helyettük hamis szöveget vagy alakzatot). " +
-                "A nehezebben olvasható vagy levágott kézzel írt szavakat a teljes oldal összefüggéseiből értelmezd ki. " +
+            "Firkákat, átfirkált/kihúzott vonásokat, véletlen krikszkrakszokat hagyd ki (jelöld `scribble`-ként — SOHA ne találj ki helyettük hamis szavakat vagy alakzatokat). " +
                 "Minden elemhez add meg a pontos, egymással nem átfedő `box` [yMin, xMin, yMax, xMax] határoló dobozát 0..1000 skálán a képhez képest, továbbá a `text`, `blockRole`, `latex` vagy `shapeType` mezőt. " +
                 "Minden `shape` típusú `line` vagy `arrow` esetén KÖTELEZŐEN add meg a `startPoint` [y, x] (vonal eleje / nyíl tolla vége) és `endPoint` [y, x] (vonal vége / nyíl hegyének csúcsa) pontos végpontokat 0..1000 skálán, megőrizve a pontos pozíciót, dőlésszöget és irányt!"
 
@@ -936,8 +943,9 @@ object HandwritingToLatexConverter {
             inlinePngImages = listOf(pngBytes),
             responseMimeType = "application/json",
             responseSchemaJson = PAGE_FORMAT_SCHEMA,
-            systemInstruction = "Szakértő dokumentum-szerkesztő és vizuális kézírás-felismerő vagy. Egészében értelmezd a lap szerkezetét, ne darabold túl a szöveget, és adj pontos JSON kimenetet.",
-            temperature = 0.05f
+            systemInstruction = "Szakértő dokumentum-szerkesztő és precíz magyar/angol kézírás-felismerő vagy. Egységes, tiszta tipográfiai szerkezetet építs szigorú olvasási sorrendben, és pontos JSON kimenetet adj.",
+            temperature = 0.05f,
+            thinkingBudget = 1024
         )
 
         val root = JSONObject(GeminiClient.stripMarkdownCodeFences(response.text))
@@ -987,7 +995,7 @@ object HandwritingToLatexConverter {
             val aiStartPt = if (kind == "shape") extractNormalizedDocPoint(item, "startPoint", frame) else null
             val aiEndPt = if (kind == "shape") extractNormalizedDocPoint(item, "endPoint", frame) else null
 
-            val matchBox = rawBox.inflate(14f)
+            val matchBox = rawBox.inflate(18f)
             val linearMatches = if (
                 (aiShapeType == RecognizedShapeType.LINE || aiShapeType == RecognizedShapeType.ARROW) &&
                 aiStartPt != null &&
@@ -1080,7 +1088,17 @@ object HandwritingToLatexConverter {
             }
         }
 
-        val resolvedTextBlocks = HandwritingFormatGeometry.resolveNonOverlappingTextBlocks(plannedTextBlocks)
+        val blocksWithOrphans = HandwritingFormatGeometry.attachOrphanStrokesToTextBlocks(
+            textBlocks = plannedTextBlocks,
+            allStrokes = targetStrokes,
+            alreadyConsumedIds = consumedStrokeIds
+        )
+        blocksWithOrphans.forEach { block -> plannedRemovedIds.addAll(block.sourceStrokeIds) }
+        val resolvedTextBlocks = HandwritingFormatGeometry.resolveNonOverlappingTextBlocks(
+            blocks = blocksWithOrphans,
+            verticalGapPt = 10f,
+            contentFrameRightPt = frame.rightPt
+        )
         val allPlannedObjects = ArrayList<PageObject>(resolvedTextBlocks.size + plannedFormulaObjects.size).apply {
             addAll(plannedFormulaObjects)
             for (b in resolvedTextBlocks) {

@@ -846,41 +846,41 @@ fun BookshelfScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = if (searchQuery.isBlank()) activeSectionTitle else "Keresési találatok",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 2,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("bookshelf_section_title")
-                        )
-                        val countLabel = when {
-                            sidebarSelection == ShelfSidebarSelection.Bookmarks && searchQuery.isBlank() ->
-                                "${allBookmarks.size} könyvjelző"
-                            sidebarSelection == ShelfSidebarSelection.Trash && searchQuery.isBlank() ->
-                                trashItemCount?.let { "$it jegyzet a 7 napos lomtárban" } ?: "7 napos lomtár"
-                            else ->
-                                "${visibleNotebooks.size} elem"
-                        }
-                        Text(
-                            text = countLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = if (searchQuery.isBlank()) activeSectionTitle else "Keresési találatok",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("bookshelf_section_title")
+                            )
+                            val countLabel = when {
+                                sidebarSelection == ShelfSidebarSelection.Bookmarks && searchQuery.isBlank() ->
+                                    "${allBookmarks.size} könyvjelző"
+                                sidebarSelection == ShelfSidebarSelection.Trash && searchQuery.isBlank() ->
+                                    trashItemCount?.let { "$it jegyzet a 7 napos lomtárban" } ?: "7 napos lomtár"
+                                else ->
+                                    "${visibleNotebooks.size} elem"
+                            }
+                            Text(
+                                text = countLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
                         if (sidebarSelection == ShelfSidebarSelection.Trash && searchQuery.isBlank()) {
                             FilledTonalButton(
                                 onClick = { trashRefreshTick++ },
@@ -897,133 +897,140 @@ fun BookshelfScreen(
                                 Text("Frissítés", maxLines = 1, softWrap = false)
                             }
                         } else {
-                            // StarNote-style Segmented Pill Tabs: MIND | JEGYZET | PDF
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = surfacePalette.groupedCardBackground
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                FilledTonalButton(
+                                    onClick = {
+                                        pdfImportTargetNotebook = null
+                                        showPdfImportDialog = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(40.dp)
                                 ) {
-                                    ShelfTypeFilter.entries.forEach { filter ->
-                                        val selected = typeFilter == filter
-                                        Surface(
-                                            onClick = { typeFilter = filter },
-                                            shape = RoundedCornerShape(9.dp),
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.surface
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            shadowElevation = if (selected) 2.dp else 0.dp
-                                        ) {
-                                            Text(
-                                                text = filter.label,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            FilledTonalButton(
-                                onClick = {
-                                    pdfImportTargetNotebook = null
-                                    showPdfImportDialog = true
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                modifier = Modifier.height(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.PictureAsPdf,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "PDF import",
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-
-                            FilledTonalButton(
-                                enabled = !isSyncingCategoryPdfs,
-                                onClick = {
-                                    isSyncingCategoryPdfs = true
-                                    shelfNoticeHu = "Kategória PDF-ek szinkronizálása a Drive-ba..."
-                                    scope.launch {
-                                        val message = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                val appCtx = context.applicationContext
-                                                CloudSyncScheduler.cancelCategoryPdfSync(appCtx)
-                                                val settings = cloudPrefsStore.currentSettings()
-                                                if (!settings.isConfigured || settings.providerType != CloudProviderType.GOOGLE_DRIVE) {
-                                                    "Állítsd be a Google Drive kapcsolatot a Felhő mentés menüben."
-                                                } else {
-                                                    val mapped = database.folderDao().getFoldersWithDrivePdfMapping()
-                                                    val pendingDel = database.pendingDriveFolderDeletionDao().getAll()
-                                                    if (mapped.isEmpty() && pendingDel.isEmpty()) {
-                                                        "Nincs Drive-mappához csatolt kategória."
-                                                    } else {
-                                                        val driveFolderClient = GoogleDriveFolderClient(
-                                                            accessTokenProvider = {
-                                                                GoogleDriveAuthorizationHelper.requireSilentAccessToken(appCtx)
-                                                            }
-                                                        )
-                                                        val report = CategoryPdfSyncEngine.syncNow(
-                                                            context = appCtx,
-                                                            database = database,
-                                                            driveFolderClient = driveFolderClient
-                                                        )
-                                                        if (report.exportedPdfCount == 0 && report.trashedFolderCount == 0) {
-                                                            "Minden kategória PDF már naprakész a Drive-ban."
-                                                        } else {
-                                                            "Kategória PDF szinkron kész: ${report.exportedPdfCount} PDF feltöltve/frissítve."
-                                                        }
-                                                    }
-                                                }
-                                            }.getOrElse { err ->
-                                                "Kategória PDF szinkron hiba: ${err.message ?: "ismeretlen hiba"}"
-                                            }
-                                        }
-                                        isSyncingCategoryPdfs = false
-                                        shelfNoticeHu = message
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .height(40.dp)
-                                    .testTag("bookshelf_category_pdf_sync_button")
-                            ) {
-                                if (isSyncingCategoryPdfs) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
                                     Icon(
-                                        imageVector = Icons.Filled.CloudUpload,
+                                        imageVector = Icons.Filled.PictureAsPdf,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "PDF import",
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "PDF szinkron",
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+
+                                FilledTonalButton(
+                                    enabled = !isSyncingCategoryPdfs,
+                                    onClick = {
+                                        isSyncingCategoryPdfs = true
+                                        shelfNoticeHu = "Kategória PDF-ek szinkronizálása a Drive-ba..."
+                                        scope.launch {
+                                            val message = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val appCtx = context.applicationContext
+                                                    CloudSyncScheduler.cancelCategoryPdfSync(appCtx)
+                                                    val settings = cloudPrefsStore.currentSettings()
+                                                    if (!settings.isConfigured || settings.providerType != CloudProviderType.GOOGLE_DRIVE) {
+                                                        "Állítsd be a Google Drive kapcsolatot a Felhő mentés menüben."
+                                                    } else {
+                                                        val mapped = database.folderDao().getFoldersWithDrivePdfMapping()
+                                                        val pendingDel = database.pendingDriveFolderDeletionDao().getAll()
+                                                        if (mapped.isEmpty() && pendingDel.isEmpty()) {
+                                                            "Nincs Drive-mappához csatolt kategória."
+                                                        } else {
+                                                            val driveFolderClient = GoogleDriveFolderClient(
+                                                                accessTokenProvider = {
+                                                                    GoogleDriveAuthorizationHelper.requireSilentAccessToken(appCtx)
+                                                                }
+                                                            )
+                                                            val report = CategoryPdfSyncEngine.syncNow(
+                                                                context = appCtx,
+                                                                database = database,
+                                                                driveFolderClient = driveFolderClient
+                                                            )
+                                                            if (report.exportedPdfCount == 0 && report.trashedFolderCount == 0) {
+                                                                "Minden kategória PDF már naprakész a Drive-ban."
+                                                            } else {
+                                                                "Kategória PDF szinkron kész: ${report.exportedPdfCount} PDF feltöltve/frissítve."
+                                                            }
+                                                        }
+                                                    }
+                                                }.getOrElse { err ->
+                                                    "Kategória PDF szinkron hiba: ${err.message ?: "ismeretlen hiba"}"
+                                                }
+                                            }
+                                            isSyncingCategoryPdfs = false
+                                            shelfNoticeHu = message
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .testTag("bookshelf_category_pdf_sync_button")
+                                ) {
+                                    if (isSyncingCategoryPdfs) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.CloudUpload,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "PDF szinkron",
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!(sidebarSelection == ShelfSidebarSelection.Trash && searchQuery.isBlank())) {
+                        // StarNote-style Segmented Pill Tabs: MIND | JEGYZET | PDF on dedicated row
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = surfacePalette.groupedCardBackground
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                ShelfTypeFilter.entries.forEach { filter ->
+                                    val selected = typeFilter == filter
+                                    Surface(
+                                        onClick = { typeFilter = filter },
+                                        shape = RoundedCornerShape(9.dp),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.surface
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                        shadowElevation = if (selected) 2.dp else 0.dp
+                                    ) {
+                                        Text(
+                                            text = filter.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -5426,7 +5433,9 @@ private fun NotebookPagePane(
                             isReadOnly = binding.isReadOnly
                         ),
                         anchorLocalPt = anchorLocal,
-                        badgeColorArgb = brushConfig.effectiveColorArgb(),
+                        badgeColorArgb = PageObject.InkCalloutObject.resolveVibrantBadgeColor(
+                            brushConfig.effectiveColorArgb()
+                        ),
                         badgeStyle = dockPrefs.calloutBadgeStyle,
                         badgeSizePt = dockPrefs.calloutBadgeSizePt,
                         coroutineScope = coroutineScope,

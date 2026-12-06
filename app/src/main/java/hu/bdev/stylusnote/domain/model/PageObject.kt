@@ -744,6 +744,24 @@ sealed interface PageObject {
             const val DEFAULT_EXPANDED_WIDTH_PT: Float = 280f
             const val DEFAULT_EXPANDED_HEIGHT_PT: Float = 230f
             const val DEFAULT_BADGE_COLOR_ARGB: Int = 0xFF2563EB.toInt()
+            const val CHEERFUL_AMBER_BADGE_ARGB: Int = 0xFFF59E0B.toInt()
+
+            /**
+             * Maps neutral black/slate/gray pen ink colors to a cheerful colorful amber badge so
+             * callout icons never render as dull monochrome badges on the page.
+             */
+            fun resolveVibrantBadgeColor(rawArgb: Int): Int {
+                val r = (rawArgb ushr 16) and 0xFF
+                val g = (rawArgb ushr 8) and 0xFF
+                val b = rawArgb and 0xFF
+                val saturationSpan = maxOf(r, g, b) - minOf(r, g, b)
+                val luminance = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
+                return if (saturationSpan < 40 && (luminance < 0.42f || luminance > 0.88f)) {
+                    CHEERFUL_AMBER_BADGE_ARGB
+                } else {
+                    rawArgb or (0xFF shl 24)
+                }
+            }
         }
     }
 
