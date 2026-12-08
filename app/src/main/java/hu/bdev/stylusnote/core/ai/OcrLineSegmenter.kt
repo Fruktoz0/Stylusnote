@@ -96,7 +96,8 @@ class OcrLineSegmenter(
             BrushToolType.VECTOR_ERASER,
             BrushToolType.PRECISION_ERASER,
             BrushToolType.LASSO,
-            BrushToolType.CLOZE_TAPE -> return false
+            BrushToolType.CLOZE_TAPE,
+            BrushToolType.FILL_BUCKET -> return false
             BrushToolType.FOUNTAIN_PEN,
             BrushToolType.BALLPOINT_PEN,
             BrushToolType.PENCIL -> Unit

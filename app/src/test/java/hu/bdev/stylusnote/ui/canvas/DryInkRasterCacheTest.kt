@@ -2,6 +2,7 @@ package hu.bdev.stylusnote.ui.canvas
 
 import hu.bdev.stylusnote.core.math.DocRect
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -82,6 +83,50 @@ class DryInkRasterCacheTest {
         assertNull(tracker.get(tile00))
         assertNotNull(tracker.get(tile10))
         assertNotNull(tracker.get(tile55))
+    }
+
+    @Test
+    fun incrementalStampEvictsOnlyOverlappingStaleScaleOrThemeTiles() {
+        val paddedBounds = DocRect(leftPt = 40f, topPt = 60f, rightPt = 180f, bottomPt = 140f)
+        val activeMilli = DryInkRasterCache.quantizeScaleMilli(1.0f)
+
+        // Matching active (scale, OLED) overlapping tile must stay cached so the stroke stamps onto it in O(1).
+        assertFalse(
+            DryInkRasterCache.shouldEvictKeyDuringIncrementalStamp(
+                key = TileKey(quantizedScaleMilli = activeMilli, tileX = 0, tileY = 0, isOledMode = false),
+                paddedBounds = paddedBounds,
+                activeQuantizedMilli = activeMilli,
+                activeIsOledMode = false
+            )
+        )
+
+        // Overlapping tile from a different zoom level or opposite theme mode must be evicted.
+        assertTrue(
+            DryInkRasterCache.shouldEvictKeyDuringIncrementalStamp(
+                key = TileKey(quantizedScaleMilli = 2000, tileX = 0, tileY = 0, isOledMode = false),
+                paddedBounds = paddedBounds,
+                activeQuantizedMilli = activeMilli,
+                activeIsOledMode = false
+            )
+        )
+        assertTrue(
+            DryInkRasterCache.shouldEvictKeyDuringIncrementalStamp(
+                key = TileKey(quantizedScaleMilli = activeMilli, tileX = 0, tileY = 0, isOledMode = true),
+                paddedBounds = paddedBounds,
+                activeQuantizedMilli = activeMilli,
+                activeIsOledMode = false
+            )
+        )
+
+        // Non-overlapping stale-scale tile far away must remain cached.
+        assertFalse(
+            DryInkRasterCache.shouldEvictKeyDuringIncrementalStamp(
+                key = TileKey(quantizedScaleMilli = 2000, tileX = 4, tileY = 4, isOledMode = false),
+                paddedBounds = paddedBounds,
+                activeQuantizedMilli = activeMilli,
+                activeIsOledMode = false
+            )
+        )
     }
 }
 

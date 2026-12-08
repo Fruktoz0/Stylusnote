@@ -7,6 +7,7 @@ import hu.bdev.stylusnote.core.hardware.buildRulerLineSamples
 import hu.bdev.stylusnote.core.hardware.sanitizeBatchStrokeSamples
 import hu.bdev.stylusnote.core.math.DocPoint
 import hu.bdev.stylusnote.core.math.DocRect
+import hu.bdev.stylusnote.ui.canvas.InfiniteCanvasMinimapGeometry
 import hu.bdev.stylusnote.core.math.HoverPeekResolver
 import hu.bdev.stylusnote.core.math.HoverPeekTarget
 import hu.bdev.stylusnote.core.math.MagneticRulerGeometry
@@ -358,5 +359,74 @@ class XviiiPhaseValidationUnitTest {
         assertTrue(tapSamples.size >= 2)
         assertTrue(tapSamples.last().elapsedTimeMillis > tapSamples.first().elapsedTimeMillis)
         assertTrue(tapSamples.last().xPt > tapSamples.first().xPt)
+    }
+
+    @Test
+    fun infiniteCanvasMinimapGeometryMapsPointsAndFitsContentAccurately() {
+        val strokeRect = DocRect(200f, 300f, 1200f, 1500f)
+        val objRect = DocRect(-150f, 100f, 50f, 220f)
+        val viewportRect = DocRect(0f, 0f, 600f, 800f)
+
+        val contentBounds = InfiniteCanvasMinimapGeometry.computeContentBounds(
+            strokeBounds = listOf(strokeRect),
+            objectBounds = listOf(objRect)
+        )!!
+        assertEquals(-150f, contentBounds.leftPt, 0.01f)
+        assertEquals(1200f, contentBounds.rightPt, 0.01f)
+        assertEquals(100f, contentBounds.topPt, 0.01f)
+        assertEquals(1500f, contentBounds.bottomPt, 0.01f)
+
+        val worldBounds = InfiniteCanvasMinimapGeometry.computeWorldBounds(
+            strokeBounds = listOf(strokeRect),
+            objectBounds = listOf(objRect),
+            viewportDocRect = viewportRect
+        )
+        assertTrue(worldBounds.leftPt < -150f)
+        assertTrue(worldBounds.rightPt > 1200f)
+        assertTrue(worldBounds.topPt < 0f)
+        assertTrue(worldBounds.bottomPt > 1500f)
+
+        // Round-trip minimap center back to world center
+        val mappedCenter = InfiniteCanvasMinimapGeometry.minimapPxToDocPoint(
+            touchXPx = 120f,
+            touchYPx = 200f,
+            mapWidthPx = 240f,
+            mapHeightPx = 400f,
+            worldBounds = worldBounds
+        )
+        assertEquals(worldBounds.centerXPt, mappedCenter.xPt, 0.5f)
+        assertEquals(worldBounds.centerYPt, mappedCenter.yPt, 0.5f)
+
+        // Verify computePanToCenterDocPoint centers targetPt in viewport
+        val (panX, panY) = InfiniteCanvasMinimapGeometry.computePanToCenterDocPoint(
+            targetDocPt = DocPoint(600f, 900f),
+            scale = 1.5f,
+            viewportWidthPx = 1200,
+            viewportHeightPx = 800
+        )
+        assertEquals(600f, 600f * 1.5f + panX, 0.01f)
+        assertEquals(400f, 900f * 1.5f + panY, 0.01f)
+
+        // Verify computeFitAllTransform fits normal-sized content cleanly inside viewport with margin
+        val normalBounds = DocRect(50f, 80f, 650f, 580f) // 600 x 500
+        val (fitScale, fitPanX, fitPanY) = InfiniteCanvasMinimapGeometry.computeFitAllTransform(
+            contentBounds = normalBounds,
+            viewportWidthPx = 1200,
+            viewportHeightPx = 800
+        )
+        assertTrue(normalBounds.leftPt * fitScale + fitPanX >= 40f)
+        assertTrue(normalBounds.rightPt * fitScale + fitPanX <= 1200f - 40f)
+        assertTrue(normalBounds.topPt * fitScale + fitPanY >= 40f)
+        assertTrue(normalBounds.bottomPt * fitScale + fitPanY <= 800f - 40f)
+
+        // Giant canvas spanning more than MIN_SCALE safely clamps at MIN_SCALE and stays centered
+        val (clampedScale, clampedPanX, clampedPanY) = InfiniteCanvasMinimapGeometry.computeFitAllTransform(
+            contentBounds = contentBounds,
+            viewportWidthPx = 1200,
+            viewportHeightPx = 800
+        )
+        assertEquals(0.65f, clampedScale, 0.01f)
+        assertEquals(600f, contentBounds.centerXPt * clampedScale + clampedPanX, 0.5f)
+        assertEquals(400f, contentBounds.centerYPt * clampedScale + clampedPanY, 0.5f)
     }
 }

@@ -305,10 +305,11 @@ class StylusInputRouterTest {
         val lastReal = sink.batchRealMoves.last()
         assertTrue(abs(lastReal.xPt - 112f) > 0.1f)
 
-        // Predicted point bypassed OneEuroFilter (exact document coordinate 150, 160)
+        // Predicted point remains unfiltered by OneEuroFilter while anchored to the smoothed tip
+        // so stabilized strokes do not exhibit a visual gap between filtered head and prediction.
         assertEquals(1, sink.batchPredictedMoves.size)
-        assertEquals(150f, sink.batchPredictedMoves.first().xPt, 1e-4f)
-        assertEquals(160f, sink.batchPredictedMoves.first().yPt, 1e-4f)
+        assertEquals(lastReal.xPt + (150f - 112f), sink.batchPredictedMoves.first().xPt, 1e-4f)
+        assertEquals(lastReal.yPt + (160f - 118f), sink.batchPredictedMoves.first().yPt, 1e-4f)
         assertTrue(predictor.createdPredictions.single().recycled)
 
         // Even if sink throws, predicted MotionEvent is still recycled via finally
@@ -968,7 +969,8 @@ class StylusInputRouterTest {
         )
 
         assertEquals(1, sink.batchPredictedMoves.size)
-        assertEquals(245f, sink.batchPredictedMoves.single().xPt, 1e-3f)
+        val expectedTipX = sink.batchRealMoves.last().xPt + (245f - 225f)
+        assertEquals(expectedTipX, sink.batchPredictedMoves.single().xPt, 1e-3f)
 
         val shifted = computeShiftedStrokeInputPoint(120f, 350f, offsetXPt = -20f, offsetYPt = -150f)!!
         assertEquals(100f, shifted.first, 1e-3f)

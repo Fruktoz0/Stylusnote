@@ -10,9 +10,11 @@ import androidx.ink.strokes.Stroke
 import hu.bdev.stylusnote.core.hardware.StylusPointSample
 import hu.bdev.stylusnote.core.math.CanvasTransformMatrix
 import hu.bdev.stylusnote.core.math.DocPoint
+import hu.bdev.stylusnote.core.math.DocRect
 import hu.bdev.stylusnote.core.math.PageDimensionsPt
 import hu.bdev.stylusnote.domain.model.BrushConfig
 import hu.bdev.stylusnote.domain.model.BrushToolType
+import hu.bdev.stylusnote.domain.model.CanvasMode
 import hu.bdev.stylusnote.domain.model.PageObject
 import hu.bdev.stylusnote.domain.model.PagePaperConfig
 import hu.bdev.stylusnote.domain.model.PersistedStrokeRecord
@@ -171,13 +173,17 @@ data class ExportablePdfPage(
     val objects: List<PageObject> = emptyList(),
     val backgroundPdfAssetId: String? = null,
     val backgroundPdfPageIndex: Int? = null,
-    val liveInkStrokesById: Map<String, Stroke> = emptyMap()
+    val liveInkStrokesById: Map<String, Stroke> = emptyMap(),
+    val sliceClipRectPt: DocRect? = null,
+    val tileFooterLabel: String? = null
 )
 
 /**
  * Vector PDF exporter built on [PdfDocument] (Section 8).
  *
  * - Exports in exact PDF-point dimensions (`PageDimensionsPt`).
+ * - Automatically paginates [CanvasMode.INFINITE_CANVAS] notes via [InfiniteCanvasPdfPaginator]
+ *   using whitespace-seam detection so handwriting and diagrams stay intact across page breaks.
  * - Always renders using **canonical light-mode colors** regardless of active OLED dark theme.
  * - Converts `PartitionedMesh` outlines into software [Path] polygons.
  * - Renders Layer 3 highlighter strokes with per-stroke `canvas.saveLayerAlpha` (`0.35f`) and
@@ -202,10 +208,16 @@ class PdfExportManager(
     ) {
         require(pages.isNotEmpty()) { "Legalább egy exportálandó oldal szükséges." }
 
+        val expandedPages = pages.flatMap { InfiniteCanvasPdfPaginator.paginateInfinitePageForPdf(it) }
         val pdfDocument = PdfDocument()
         try {
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
+            }
+            val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF64748B.toInt()
+                textSize = 8.5f
+                textAlign = Paint.Align.RIGHT
             }
             val identityTransform = CanvasTransformMatrix(
                 initialScale = 1.0f,
@@ -213,7 +225,7 @@ class PdfExportManager(
                 initialPanYPx = 0f
             )
 
-            for ((index, exportPage) in pages.withIndex()) {
+            for ((index, exportPage) in expandedPages.withIndex()) {
                 val dims: PageDimensionsPt = exportPage.paperConfig.pageDimensions
                 val pageWidth = dims.widthPt.roundToInt().coerceAtLeast(72)
                 val pageHeight = dims.heightPt.roundToInt().coerceAtLeast(72)
@@ -226,13 +238,13 @@ class PdfExportManager(
                 val page = pdfDocument.startPage(pageInfo)
                 val canvas = page.canvas
 
-                // Layer 1: Canonical light vector paper background.
+                // Layer 1: Canonical light vector fixed-sheet paper background.
                 PaperBackgroundRenderer.drawPaperLayer(
                     canvas = canvas,
                     viewportWidthPx = pageWidth,
                     viewportHeightPx = pageHeight,
                     transformMatrix = identityTransform,
-                    paperConfig = exportPage.paperConfig,
+                    paperConfig = exportPage.paperConfig.copy(canvasMode = CanvasMode.FIXED_PAGE),
                     palette = lightExportPalette
                 )
 
@@ -249,16 +261,34 @@ class PdfExportManager(
                     )
                 }
 
-                // Layers 2b–5: Under-ink images, highlighters, ink strokes, and embedded objects.
-                CanvasPageVectorRenderer.drawPageForegroundLayers(
-                    canvas = canvas,
-                    strokes = exportPage.strokes,
-                    objects = exportPage.objects,
-                    liveInkStrokesById = exportPage.liveInkStrokesById,
-                    isOledMode = false,
-                    context = context,
-                    fillPaint = fillPaint
-                )
+                // Layers 2b–5: Under-ink images/fills, highlighters, ink strokes, and embedded objects.
+                val clipRect = exportPage.sliceClipRectPt
+                val clipSave = if (clipRect != null) {
+                    canvas.save().also {
+                        canvas.clipRect(clipRect.leftPt, clipRect.topPt, clipRect.rightPt, clipRect.bottomPt)
+                    }
+                } else {
+                    -1
+                }
+                try {
+                    CanvasPageVectorRenderer.drawPageForegroundLayers(
+                        canvas = canvas,
+                        strokes = exportPage.strokes,
+                        objects = exportPage.objects,
+                        liveInkStrokesById = exportPage.liveInkStrokesById,
+                        isOledMode = false,
+                        context = context,
+                        fillPaint = fillPaint
+                    )
+                } finally {
+                    if (clipSave >= 0) {
+                        canvas.restoreToCount(clipSave)
+                    }
+                }
+
+                exportPage.tileFooterLabel?.takeIf { it.isNotBlank() }?.let { label ->
+                    canvas.drawText(label, pageWidth - 20f, pageHeight - 9f, footerPaint)
+                }
 
                 pdfDocument.finishPage(page)
             }

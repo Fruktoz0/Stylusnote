@@ -78,7 +78,9 @@ fun InNotebookSearchToolbarSection(
             onClick = onOpen,
             modifier = modifier.testTag("in_notebook_search_trigger"),
             shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
@@ -88,14 +90,14 @@ fun InNotebookSearchToolbarSection(
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Keresés a jegyzetben",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
                     text = "Keresés",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
@@ -127,8 +129,9 @@ fun InNotebookSearchToolbarSection(
                 }
             },
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
     ) {
         Row(
             modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
@@ -210,6 +213,11 @@ fun InNotebookSearchToolbarSection(
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowUp,
                     contentDescription = "Előző találat",
+                    tint = if (matchesCount > 0) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    },
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -224,6 +232,11 @@ fun InNotebookSearchToolbarSection(
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowDown,
                     contentDescription = "Következő találat",
+                    tint = if (matchesCount > 0) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    },
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -254,6 +267,7 @@ fun InNotebookSearchToolbarSection(
                 Icon(
                     imageVector = Icons.Default.Close,
                     contentDescription = "Keresés bezárása",
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(15.dp)
                 )
             }

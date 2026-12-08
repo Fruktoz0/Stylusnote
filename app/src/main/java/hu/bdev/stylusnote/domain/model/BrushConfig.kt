@@ -4,11 +4,16 @@ import androidx.ink.brush.Brush
 import androidx.ink.brush.BrushBehavior
 import androidx.ink.brush.BrushCoat
 import androidx.ink.brush.BrushFamily
+import androidx.ink.brush.BrushPaint
 import androidx.ink.brush.BrushTip
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.brush.SelfOverlap
 import androidx.ink.brush.StockBrushes
+import androidx.ink.brush.behavior.DampingNode
+import androidx.ink.brush.behavior.EasingFunction
 import androidx.ink.brush.behavior.OutOfRange
+import androidx.ink.brush.behavior.ProgressDomain
+import androidx.ink.brush.behavior.ResponseNode
 import androidx.ink.brush.behavior.SourceNode
 import androidx.ink.brush.behavior.TargetNode
 import hu.bdev.stylusnote.core.hardware.PressureCurve
@@ -27,12 +32,13 @@ enum class BrushToolType(val displayName: String) {
     VECTOR_ERASER("Vektoros radír"),
     PRECISION_ERASER("Precíziós radír"),
     LASSO("Lasszó"),
-    CLOZE_TAPE("Kitakaró szalag");
+    CLOZE_TAPE("Kitakaró szalag"),
+    FILL_BUCKET("Színezés");
 
     val isDrawingBrush: Boolean
         get() = when (this) {
             FOUNTAIN_PEN, BALLPOINT_PEN, PENCIL, HIGHLIGHTER -> true
-            VECTOR_ERASER, PRECISION_ERASER, LASSO, CLOZE_TAPE -> false
+            VECTOR_ERASER, PRECISION_ERASER, LASSO, CLOZE_TAPE, FILL_BUCKET -> false
         }
 
     val isEraser: Boolean
@@ -43,6 +49,9 @@ enum class BrushToolType(val displayName: String) {
 
     val isClozeTape: Boolean
         get() = this == CLOZE_TAPE
+
+    val isFillBucket: Boolean
+        get() = this == FILL_BUCKET
 }
 
 /**
@@ -71,10 +80,10 @@ data class BrushConfig(
      * Effective stroke opacity. Highlighter enforces translucent 0.35 alpha so overlapping strokes
      * rely on [SelfOverlap.DISCARD] without darkening onto themselves.
      */
-    fun effectiveOpacity(): Float = if (toolType == BrushToolType.HIGHLIGHTER) {
-        HIGHLIGHTER_OPACITY
-    } else {
-        opacity.coerceIn(MIN_OPACITY, 1.0f)
+    fun effectiveOpacity(): Float = when (toolType) {
+        BrushToolType.HIGHLIGHTER -> HIGHLIGHTER_OPACITY
+        BrushToolType.FILL_BUCKET -> opacity.coerceIn(MIN_FILL_OPACITY, MAX_FILL_OPACITY)
+        else -> opacity.coerceIn(MIN_OPACITY, 1.0f)
     }
 
     /**
@@ -124,6 +133,10 @@ data class BrushConfig(
         private const val MIN_BRUSH_EPSILON: Float = 0.01f
         const val DEFAULT_INK_COLOR_ARGB: Int = 0xFF14171C.toInt()
         const val DEFAULT_HIGHLIGHTER_COLOR_ARGB: Int = 0xFFFFEB3B.toInt()
+        const val DEFAULT_FILL_COLOR_ARGB: Int = 0xFF60A5FA.toInt()
+        const val DEFAULT_FILL_OPACITY: Float = 0.28f
+        const val MIN_FILL_OPACITY: Float = 0.12f
+        const val MAX_FILL_OPACITY: Float = 0.65f
 
         /**
          * Derives a comfortable highlighter tip height from the companion pen stroke thickness
@@ -134,6 +147,7 @@ data class BrushConfig(
             return (8.0f + clampedPen * 3.5f).coerceIn(8.0f, 36.0f)
         }
 
+        private val cachedFountainPenFamily: BrushFamily by lazy { buildCalligraphicFountainPenFamily() }
         private val cachedPencilFamily: BrushFamily by lazy { buildTiltSensitivePencilFamily() }
 
         /**
@@ -141,14 +155,93 @@ data class BrushConfig(
          * Non-drawing modes (erasers / lasso / cloze tape) fall back to a neutral marker family.
          */
         fun resolveBrushFamily(toolType: BrushToolType): BrushFamily = when (toolType) {
-            BrushToolType.FOUNTAIN_PEN -> StockBrushes.pressurePen()
+            BrushToolType.FOUNTAIN_PEN -> cachedFountainPenFamily
             BrushToolType.BALLPOINT_PEN -> StockBrushes.marker()
             BrushToolType.PENCIL -> cachedPencilFamily
             BrushToolType.HIGHLIGHTER -> StockBrushes.highlighter(selfOverlap = SelfOverlap.DISCARD)
             BrushToolType.VECTOR_ERASER,
             BrushToolType.PRECISION_ERASER,
             BrushToolType.LASSO,
-            BrushToolType.CLOZE_TAPE -> StockBrushes.marker()
+            BrushToolType.CLOZE_TAPE,
+            BrushToolType.FILL_BUCKET -> StockBrushes.marker()
+        }
+
+        /**
+         * 240 Hz low-latency calligraphic fountain-pen [BrushFamily] tuned for immediate tactile
+         * responsiveness and organic stroke tapering:
+         * - `SlidingWindowModel(12 ms, 240 Hz)` reduces internal input-window lag vs the stock
+         *   20 ms / 180 Hz default while matching 240 Hz stylus digitizers cleanly.
+         * - Damped `EASE_OUT` pressure curve smooths sensor jitter into fluid width modulation.
+         * - Gentle velocity thinning narrows fast connecting strokes like MyScript / Nebo ink.
+         */
+        @OptIn(ExperimentalInkCustomBrushApi::class)
+        private fun buildCalligraphicFountainPenFamily(): BrushFamily {
+            return try {
+                val dampedPressureBehavior = BrushBehavior(
+                    terminalNode = TargetNode(
+                        target = TargetNode.Target.SIZE_MULTIPLIER,
+                        targetModifierRangeStart = 0.62f,
+                        targetModifierRangeEnd = 1.38f,
+                        input = DampingNode(
+                            dampOver = ProgressDomain.TIME_IN_SECONDS,
+                            strength = 0.018f,
+                            input = ResponseNode(
+                                responseCurve = EasingFunction.Predefined.EASE_OUT,
+                                input = SourceNode(
+                                    source = SourceNode.Source.NORMALIZED_PRESSURE,
+                                    sourceValueRangeStart = 0.0f,
+                                    sourceValueRangeEnd = 1.0f,
+                                    sourceOutOfRangeBehavior = OutOfRange.CLAMP
+                                )
+                            )
+                        )
+                    )
+                )
+                val velocityThinningBehavior = BrushBehavior(
+                    terminalNode = TargetNode(
+                        target = TargetNode.Target.SIZE_MULTIPLIER,
+                        targetModifierRangeStart = 1.06f,
+                        targetModifierRangeEnd = 0.78f,
+                        input = DampingNode(
+                            dampOver = ProgressDomain.TIME_IN_SECONDS,
+                            strength = 0.025f,
+                            input = SourceNode(
+                                source = SourceNode.Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND,
+                                sourceValueRangeStart = 0.0f,
+                                sourceValueRangeEnd = 65.0f,
+                                sourceOutOfRangeBehavior = OutOfRange.CLAMP
+                            )
+                        )
+                    )
+                )
+                BrushFamily(
+                    coats = listOf(
+                        BrushCoat(
+                            tip = BrushTip(
+                                scaleX = 0.90f,
+                                scaleY = 1.0f,
+                                cornerRounding = 1.0f,
+                                behaviors = listOf(
+                                    dampedPressureBehavior,
+                                    velocityThinningBehavior,
+                                    StockBrushes.predictionFadeOutBehavior
+                                )
+                            ),
+                            paint = BrushPaint(
+                                textureLayers = emptyList(),
+                                colorFunctions = emptyList(),
+                                selfOverlap = SelfOverlap.ANY
+                            )
+                        )
+                    ),
+                    inputModel = BrushFamily.InputModel.SlidingWindowModel(
+                        windowDurationMillis = 12L,
+                        upsamplingFrequencyHz = 240
+                    )
+                )
+            } catch (_: Throwable) {
+                StockBrushes.pressurePen()
+            }
         }
 
         /**

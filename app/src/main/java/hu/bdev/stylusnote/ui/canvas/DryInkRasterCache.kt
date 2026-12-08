@@ -238,6 +238,81 @@ class DryInkRasterCache(
     }
 
     /**
+     * Incrementally stamps a single newly committed ink [renderStroke] directly onto already
+     * cached `(quantizedScaleMilli, isOledMode)` 512x512 tiles in O(1), avoiding UI-thread
+     * full-tile re-rasterization between consecutive letters.
+     *
+     * Highlighters render beneath normal ink in Z-order and therefore fall back to full tile
+     * invalidation. Stale tiles at other zoom levels or OLED modes are still invalidated.
+     */
+    fun stampAppendedStroke(
+        entry: IndexedDryStroke,
+        currentScale: Float,
+        isOledMode: Boolean,
+        renderStroke: Stroke
+    ): Boolean {
+        if (entry.isHighlighter) {
+            invalidateDocRect(entry.bounds)
+            return false
+        }
+        val clampedScale = CanvasTransformMatrix.clampScale(currentScale)
+        val quantizedMilli = quantizeScaleMilli(clampedScale)
+        val effectiveScale = quantizedMilli / 1000f
+        val padded = entry.bounds.inflate(INVALIDATION_MARGIN_PT)
+        val range = computeOverlappingTileRange(padded, effectiveScale)
+
+        val targets = ArrayList<Pair<DocRect, Bitmap>>(4)
+        synchronized(cacheLock) {
+            compositeGeneration++
+            compositeSnapshot = null
+            tileLru.removeWhere { key ->
+                shouldEvictKeyDuringIncrementalStamp(
+                    key = key,
+                    paddedBounds = padded,
+                    activeQuantizedMilli = quantizedMilli,
+                    activeIsOledMode = isOledMode
+                )
+            }
+            emptyTileKeys.removeAll { key ->
+                val keyScale = key.quantizedScaleMilli / 1000f
+                val tileDocRect = computeTileDocRect(key.tileX, key.tileY, keyScale)
+                SpatialIndex.rectsOverlap(tileDocRect, padded)
+            }
+            for (ty in range.minTileY..range.maxTileY) {
+                for (tx in range.minTileX..range.maxTileX) {
+                    val key = TileKey(
+                        quantizedScaleMilli = quantizedMilli,
+                        tileX = tx,
+                        tileY = ty,
+                        isOledMode = isOledMode
+                    )
+                    val existing = tileLru.get(key)
+                    if (existing != null && !existing.isRecycled) {
+                        targets.add(computeTileDocRect(tx, ty, effectiveScale) to existing)
+                    }
+                }
+            }
+        }
+
+        for (i in 0 until targets.size) {
+            val (tileDocRect, tileBitmap) = targets[i]
+            val tileCanvas = Canvas(tileBitmap)
+            tileStrokeMatrix.reset()
+            tileStrokeMatrix.setTranslate(-tileDocRect.leftPt, -tileDocRect.topPt)
+            tileStrokeMatrix.postScale(effectiveScale, effectiveScale)
+            tileCanvas.withSave {
+                concat(tileStrokeMatrix)
+                strokeRenderer.draw(
+                    canvas = this,
+                    stroke = renderStroke,
+                    strokeToScreenTransform = tileStrokeMatrix
+                )
+            }
+        }
+        return true
+    }
+
+    /**
      * Invalidates every cached tile whose document-space bounds overlap [docRect].
      */
     fun invalidateDocRect(docRect: DocRect) {
@@ -1040,6 +1115,20 @@ class DryInkRasterCache(
 
         fun quantizeScaleMilli(scale: Float): Int =
             max(1, (CanvasTransformMatrix.clampScale(scale) * 1000f).roundToInt())
+
+        internal fun shouldEvictKeyDuringIncrementalStamp(
+            key: TileKey,
+            paddedBounds: DocRect,
+            activeQuantizedMilli: Int,
+            activeIsOledMode: Boolean
+        ): Boolean {
+            if (key.quantizedScaleMilli == activeQuantizedMilli && key.isOledMode == activeIsOledMode) {
+                return false
+            }
+            val keyScale = key.quantizedScaleMilli / 1000f
+            val tileDocRect = computeTileDocRect(key.tileX, key.tileY, keyScale)
+            return SpatialIndex.rectsOverlap(tileDocRect, paddedBounds)
+        }
 
         fun computeTileDocRect(tileX: Int, tileY: Int, scale: Float): DocRect {
             val tileDocSize = TILE_SIZE_PX / scale

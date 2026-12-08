@@ -148,7 +148,7 @@ fun CloudSyncStatusBadgeButton(
     val (icon, tint, label) = when (status) {
         CloudSyncRuntimeStatus.DISABLED -> Triple(
             Icons.Outlined.Cloud,
-            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
             "Felhőmentés nincs beállítva (hosszan: beállítások)"
         )
         CloudSyncRuntimeStatus.IDLE_SYNCED -> Triple(

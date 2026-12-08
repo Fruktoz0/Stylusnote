@@ -242,6 +242,8 @@ import hu.bdev.stylusnote.ui.canvas.CodeBlockEditorDialog
 import hu.bdev.stylusnote.ui.canvas.DryInkRasterCache
 import hu.bdev.stylusnote.ui.canvas.HandwritingToLatexConverter
 import hu.bdev.stylusnote.ui.canvas.IndexedDryStroke
+import hu.bdev.stylusnote.ui.canvas.InfiniteCanvasMinimapDrawerOverlay
+import hu.bdev.stylusnote.ui.canvas.InfiniteCanvasMinimapGeometry
 import hu.bdev.stylusnote.ui.canvas.LassoAutoFormatResult
 import hu.bdev.stylusnote.ui.canvas.LatexConversionResult
 import hu.bdev.stylusnote.ui.canvas.LatexEditDialog
@@ -3270,7 +3272,6 @@ private fun NotebookPagePane(
     var showShapePicker by remember(sessionKey) { mutableStateOf(false) }
     var showTablePicker by remember(sessionKey) { mutableStateOf(false) }
     var showPieMenu by remember(sessionKey) { mutableStateOf(false) }
-    var lastCursorScreenPx by remember(sessionKey) { mutableStateOf(Offset.Unspecified) }
     var handledPieOpenTick by remember(sessionKey) { mutableLongStateOf(pieMenuOpenTick) }
     LaunchedEffect(pieMenuOpenTick) {
         if (pieMenuOpenTick > handledPieOpenTick) {
@@ -3316,9 +3317,6 @@ private fun NotebookPagePane(
     var viewportSaveTick by remember(sessionKey) { mutableLongStateOf(0L) }
 
     val pdfTileRenderer = remember(context) { PdfTileRenderer(context.filesDir) }
-    val pdfExportManager = remember(context, pdfTileRenderer) {
-        PdfExportManager(context.applicationContext, pdfTileRenderer)
-    }
     DisposableEffect(pdfTileRenderer) {
         onDispose { pdfTileRenderer.close() }
     }
@@ -3844,39 +3842,6 @@ private fun NotebookPagePane(
         )
     }
 
-    val exportPdfLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/pdf")
-    ) { uri ->
-        if (uri != null) {
-            val binding = resolveBindingForPage(latestTargetPageId)
-            coroutineScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val activeHolder = binding?.canvasStateHolder ?: canvasStateHolder
-                    val activePage = currentPageEntity ?: notebookPages.firstOrNull { it.id == latestTargetPageId }
-                    val activeConfig = activePage?.pageSizePreset?.toPagePaperConfig(
-                        canvasMode = activePage.canvasMode,
-                        templateType = activePage.templateType
-                    ) ?: paperConfig
-                    val liveStrokes = activeHolder.allStrokesSorted().associate { it.id to it.stroke }
-                    val exportPage = ExportablePdfPage(
-                        pageNumberOneBased = pageNumber,
-                        paperConfig = activeConfig,
-                        strokes = persistedStrokesFrom(activeHolder),
-                        objects = activeHolder.allPageObjects(),
-                        backgroundPdfAssetId = activePage?.pdfAssetId,
-                        backgroundPdfPageIndex = activePage?.pdfPageIndex,
-                        liveInkStrokesById = liveStrokes
-                    )
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        pdfExportManager.exportPagesToPdf(listOf(exportPage), out)
-                    }
-                }.onFailure { err ->
-                    copilotNoticeBannerHu = err.message ?: "PDF export hiba."
-                }
-            }
-        }
-    }
-
     LaunchedEffect(sessionKey, benchmarkStrokeCount) {
         if (benchmarkStrokeCount > 0) {
             notebookTitle = "Benchmark ($benchmarkStrokeCount vonal)"
@@ -4206,6 +4171,8 @@ private fun NotebookPagePane(
     hydrationRevisionTick
     val canUndo = continuousSessionManager?.undoCoordinator?.canUndo ?: canvasStateHolder.canUndo
     val canRedo = continuousSessionManager?.undoCoordinator?.canRedo ?: canvasStateHolder.canRedo
+    utilityState.lastKnownCanUndo = canUndo
+    utilityState.lastKnownCanRedo = canRedo
 
     fun switchToPage(nextPageId: String, targetLocalRect: DocRect? = null) {
         if (continuousSessionManager != null) {
@@ -4444,10 +4411,6 @@ private fun NotebookPagePane(
 
     var lassoPreview by remember(sessionKey) { mutableStateOf(LassoPreviewTransformState()) }
 
-    val fallbackJournalForSingleSurface = strokeJournal ?: remember(sessionKey) {
-        StrokeJournal(pageDirectory = File(context.filesDir, "pages/${target.pageId}"))
-    }
-
     Box(modifier = modifier.fillMaxSize()) {
         StylusDrawingSurface(
             transformMatrix = transformMatrix,
@@ -4457,12 +4420,23 @@ private fun NotebookPagePane(
             dryStrokeStore = canvasStateHolder,
             dryInkRasterCache = dryInkRasterCache,
             oledStrokeCache = oledStrokeCache,
-            journalCommitSink = fallbackJournalForSingleSurface,
+            journalCommitSink = strokeJournal ?: hu.bdev.stylusnote.ui.canvas.NoOpJournalCommitSink,
             onTogglePenEraser = onTogglePenEraser,
             onCanvasStateMutated = {
                 pageThumbnailRenderer.invalidatePage(latestTargetPageId)
-                historyRevisionTick++
-                if (benchmarkStrokeCount == 0) {
+                val nowUndo = continuousSessionManager?.undoCoordinator?.canUndo ?: canvasStateHolder.canUndo
+                val nowRedo = continuousSessionManager?.undoCoordinator?.canRedo ?: canvasStateHolder.canRedo
+                if (nowUndo != utilityState.lastKnownCanUndo ||
+                    nowRedo != utilityState.lastKnownCanRedo ||
+                    showLeftPageDrawer
+                ) {
+                    utilityState.lastKnownCanUndo = nowUndo
+                    utilityState.lastKnownCanRedo = nowRedo
+                    historyRevisionTick++
+                } else if (searchUiState.isOpen) {
+                    onPageContentRevisionChanged()
+                }
+                if (benchmarkStrokeCount == 0 && utilityState.ocrSyncMarkedPageIds.add(target.pageId)) {
                     coroutineScope.launch(Dispatchers.IO) {
                         database.pageDao().markOcrSyncState(
                             pageId = target.pageId,
@@ -4648,8 +4622,19 @@ private fun NotebookPagePane(
             onPageMutated = { mutatedPageId ->
                 pageThumbnailRenderer.invalidatePage(mutatedPageId)
                 dirtyContinuousPageIds.add(mutatedPageId)
-                historyRevisionTick++
-                if (benchmarkStrokeCount == 0) {
+                val nowUndo = continuousSessionManager?.undoCoordinator?.canUndo ?: canvasStateHolder.canUndo
+                val nowRedo = continuousSessionManager?.undoCoordinator?.canRedo ?: canvasStateHolder.canRedo
+                if (nowUndo != utilityState.lastKnownCanUndo ||
+                    nowRedo != utilityState.lastKnownCanRedo ||
+                    showLeftPageDrawer
+                ) {
+                    utilityState.lastKnownCanUndo = nowUndo
+                    utilityState.lastKnownCanRedo = nowRedo
+                    historyRevisionTick++
+                } else if (searchUiState.isOpen) {
+                    onPageContentRevisionChanged()
+                }
+                if (benchmarkStrokeCount == 0 && utilityState.ocrSyncMarkedPageIds.add(mutatedPageId)) {
                     coroutineScope.launch(Dispatchers.IO) {
                         database.pageDao().markOcrSyncState(
                             pageId = mutatedPageId,
@@ -4812,6 +4797,161 @@ private fun NotebookPagePane(
                     viewportTransformTick++
                 }
             },
+            onFillRegionTapInPage = { pageId, localDocPt, canonicalColorArgb, opacity ->
+                val resolvedPageId = pageId ?: latestTargetPageId
+                val binding = resolveBindingForPage(resolvedPageId)
+                if (binding != null && !binding.isReadOnly) {
+                    coroutineScope.launch {
+                        val holder = binding.canvasStateHolder
+                        val layoutSlot = continuousLayout?.slotForPageId(binding.pageId)
+                        val dims = layoutSlot?.config?.pageDimensions ?: paperConfig.pageDimensions
+                        val isInfinite = (layoutSlot?.config?.canvasMode ?: paperConfig.canvasMode) ==
+                            CanvasMode.INFINITE_CANVAS
+
+                        val initialWindow = if (!isInfinite) {
+                            DocRect(0f, 0f, dims.widthPt.coerceAtLeast(120f), dims.heightPt.coerceAtLeast(120f))
+                        } else {
+                            DocRect(
+                                localDocPt.xPt - 460f,
+                                localDocPt.yPt - 460f,
+                                localDocPt.xPt + 460f,
+                                localDocPt.yPt + 460f
+                            )
+                        }
+
+                        val (outcome, existingUnderTap) = withContext(Dispatchers.Default) {
+                            val pageObjs = holder.allPageObjects()
+                            val hitFills = pageObjs
+                                .filterIsInstance<PageObject.FillRegionObject>()
+                                .filter { fillObj ->
+                                    hu.bdev.stylusnote.core.math.RegionFillEngine.containsPointInFillRegion(
+                                        pt = localDocPt,
+                                        outerContour = fillObj.outerContour,
+                                        holeContours = fillObj.holeContours
+                                    )
+                                }
+                                .sortedByDescending { it.zOrder }
+
+                            val spatialMatches = holder.spatialIndex.queryRect(initialWindow)
+                            val barriers = ArrayList<hu.bdev.stylusnote.core.math.FillBarrierPolyline>(
+                                spatialMatches.size + pageObjs.size
+                            )
+                            var minL = initialWindow.leftPt
+                            var minT = initialWindow.topPt
+                            var maxR = initialWindow.rightPt
+                            var maxB = initialWindow.bottomPt
+
+                            for (sEntry in spatialMatches) {
+                                val dry = sEntry.payload
+                                if (dry.isHighlighter) continue
+                                val pts = CanvasStateHolder.extractStylusPoints(dry.stroke)
+                                    .map { DocPoint(it.xPt, it.yPt) }
+                                if (pts.isEmpty()) continue
+                                val isClosedShape = holder.getShapeMeta(dry.id)?.let { meta ->
+                                    meta.shapeType == hu.bdev.stylusnote.core.math.RecognizedShapeType.CIRCLE ||
+                                        meta.shapeType == hu.bdev.stylusnote.core.math.RecognizedShapeType.ELLIPSE ||
+                                        meta.shapeType == hu.bdev.stylusnote.core.math.RecognizedShapeType.TRIANGLE ||
+                                        meta.shapeType == hu.bdev.stylusnote.core.math.RecognizedShapeType.RECTANGLE
+                                } ?: false
+                                barriers.add(
+                                    hu.bdev.stylusnote.core.math.FillBarrierPolyline(
+                                        points = pts,
+                                        strokeWidthPt = dry.stroke.brush.size.coerceAtLeast(1.8f),
+                                        isClosed = isClosedShape
+                                    )
+                                )
+                                if (isInfinite) {
+                                    minL = kotlin.math.min(minL, dry.bounds.leftPt - 24f)
+                                    minT = kotlin.math.min(minT, dry.bounds.topPt - 24f)
+                                    maxR = kotlin.math.max(maxR, dry.bounds.rightPt + 24f)
+                                    maxB = kotlin.math.max(maxB, dry.bounds.bottomPt + 24f)
+                                }
+                            }
+                            barriers.addAll(
+                                hu.bdev.stylusnote.core.math.RegionFillEngine.buildBarriersFromPageObjects(pageObjs)
+                            )
+
+                            val effectiveWindow = if (isInfinite) {
+                                DocRect(minL, minT, maxR, maxB)
+                            } else {
+                                initialWindow
+                            }
+                            val res = hu.bdev.stylusnote.core.math.RegionFillEngine.computeFillRegion(
+                                tapPt = localDocPt,
+                                barriers = barriers,
+                                searchWindow = effectiveWindow,
+                                maxAreaPt2 = (dims.widthPt * dims.heightPt * 0.72f).coerceAtLeast(120_000f)
+                            )
+                            res to hitFills.firstOrNull()
+                        }
+
+                        when (outcome) {
+                            is hu.bdev.stylusnote.core.math.RegionFillOutcome.Filled -> {
+                                val matchingExisting = existingUnderTap?.takeIf { existing ->
+                                    val interL = kotlin.math.max(existing.bounds.leftPt, outcome.bounds.leftPt)
+                                    val interT = kotlin.math.max(existing.bounds.topPt, outcome.bounds.topPt)
+                                    val interR = kotlin.math.min(existing.bounds.rightPt, outcome.bounds.rightPt)
+                                    val interB = kotlin.math.min(existing.bounds.bottomPt, outcome.bounds.bottomPt)
+                                    val interArea = if (interR > interL && interB > interT) {
+                                        (interR - interL) * (interB - interT)
+                                    } else {
+                                        0f
+                                    }
+                                    val unionArea = existing.bounds.widthPt * existing.bounds.heightPt +
+                                        outcome.bounds.widthPt * outcome.bounds.heightPt - interArea
+                                    unionArea > 0f && (interArea / unionArea) >= 0.70f
+                                }
+                                if (matchingExisting != null) {
+                                    val recolored = matchingExisting.copy(
+                                        canonicalColorArgb = canonicalColorArgb,
+                                        opacity = opacity
+                                    )
+                                    holder.updatePageObject(recolored)
+                                    binding.dryInkRasterCache.invalidateDocRect(recolored.bounds)
+                                    binding.strokeJournal.appendUpdateObject(recolored)
+                                } else {
+                                    val newFill = PageObject.FillRegionObject(
+                                        id = UUID.randomUUID().toString(),
+                                        zOrder = holder.allocateObjectZOrder(),
+                                        bounds = outcome.bounds,
+                                        outerContour = outcome.outerContour,
+                                        holeContours = outcome.holeContours,
+                                        canonicalColorArgb = canonicalColorArgb,
+                                        opacity = opacity
+                                    )
+                                    holder.addPageObject(newFill)
+                                    binding.dryInkRasterCache.invalidateDocRect(newFill.bounds)
+                                    binding.strokeJournal.appendAddObject(newFill)
+                                }
+                                pageThumbnailRenderer.invalidatePage(binding.pageId)
+                                dirtyContinuousPageIds.add(binding.pageId)
+                                externalDrawTick++
+                                historyRevisionTick++
+                                viewportTransformTick++
+                            }
+                            hu.bdev.stylusnote.core.math.RegionFillOutcome.NoEnclosingBoundary -> {
+                                if (existingUnderTap != null) {
+                                    val recolored = existingUnderTap.copy(
+                                        canonicalColorArgb = canonicalColorArgb,
+                                        opacity = opacity
+                                    )
+                                    holder.updatePageObject(recolored)
+                                    binding.dryInkRasterCache.invalidateDocRect(recolored.bounds)
+                                    binding.strokeJournal.appendUpdateObject(recolored)
+                                    pageThumbnailRenderer.invalidatePage(binding.pageId)
+                                    dirtyContinuousPageIds.add(binding.pageId)
+                                    externalDrawTick++
+                                    historyRevisionTick++
+                                    viewportTransformTick++
+                                } else {
+                                    copilotNoticeBannerHu =
+                                        "Nem található bezárt vagy bezárható terület ezen a ponton."
+                                }
+                            }
+                        }
+                    }
+                }
+            },
             onStylusHoverTopLeftZoneChanged = { isHovering ->
                 isStylusHoveringTopLeft = isHovering
                 if (isHovering) {
@@ -4820,7 +4960,7 @@ private fun NotebookPagePane(
                 }
             },
             onCursorScreenPositionChanged = { pos ->
-                lastCursorScreenPx = pos
+                utilityState.lastCursorScreenPx = pos
             },
             cellAutoFitEnabled = dockPrefs.cellAutoFitEnabled,
             onConvertLassoToLatexInPage = { pageId, selectedIds, onDone ->
@@ -4984,7 +5124,25 @@ private fun NotebookPagePane(
                     copilotNoticeBannerHu = "Kijelölés vágólapra másolva — görgess másik oldalra és koppints a Beillesztésre."
                 }
             },
-            onHoverPeekCursorChanged = { utilityState.hoverCursorState = it },
+            onHoverPeekCursorChanged = { nextHover ->
+                if (!dockPrefs.hoverPeekEnabled) {
+                    if (utilityState.hoverCursorState.isHovering) {
+                        utilityState.hoverCursorState = hu.bdev.stylusnote.core.hardware.HoverCursorState()
+                    }
+                } else if (!nextHover.isHovering) {
+                    if (utilityState.hoverCursorState.isHovering) {
+                        utilityState.hoverCursorState = nextHover
+                    }
+                } else {
+                    val slot = continuousLayout?.findSlotAtWorkspacePoint(nextHover.docXPt, nextHover.docYPt)
+                    val binding = resolveBindingForPage(slot?.pageId ?: target.pageId)
+                    if (binding?.canvasStateHolder?.hasPeekableObjects() == true) {
+                        utilityState.hoverCursorState = nextHover
+                    } else if (utilityState.hoverCursorState.isHovering) {
+                        utilityState.hoverCursorState = hu.bdev.stylusnote.core.hardware.HoverCursorState()
+                    }
+                }
+            },
             rulerStateProvider = { utilityState.rulerState },
             externalDrawVersionTick = externalDrawTick,
             modifier = Modifier.fillMaxSize()
@@ -5188,16 +5346,30 @@ private fun NotebookPagePane(
             }
 
             if (!isTopToolbarVisible) {
+                val revealPalette = LocalStylusSurfacePalette.current
+                val isDarkRevealSurface = revealPalette.isOledDeepBlack || isDarkTheme
                 Surface(
                     onClick = {
                         isTopToolbarExpanded = true
                         topToolbarInteractionTick++
                     },
                     shape = RoundedCornerShape(bottomEnd = 12.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    color = if (isDarkRevealSurface) {
+                        revealPalette.groupedCardBackground.copy(alpha = 0.96f)
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                    },
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     tonalElevation = 2.dp,
                     shadowElevation = 2.dp,
-                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(
+                        width = 0.85.dp,
+                        color = if (isDarkRevealSurface) {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .testTag("top_toolbar_reveal_tab")
@@ -5210,24 +5382,29 @@ private fun NotebookPagePane(
                         Icon(
                             imageVector = Icons.Default.ExpandMore,
                             contentDescription = "Menü megnyitása",
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = "Menü",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             }
         }
 
-        if (benchmarkStrokeCount == 0 && paperConfig.canvasMode == CanvasMode.FIXED_PAGE) {
+        if (benchmarkStrokeCount == 0 &&
+            (paperConfig.canvasMode == CanvasMode.FIXED_PAGE || paperConfig.canvasMode == CanvasMode.INFINITE_CANVAS)
+        ) {
             LeftPagePullTab(
                 currentPageIndexOneBased = currentIdxOneBased,
                 totalPages = totalPageCount,
                 yFraction = dockPrefs.leftTabYFraction,
                 viewportHeightPx = viewportSize.height,
+                isInfiniteCanvas = paperConfig.canvasMode == CanvasMode.INFINITE_CANVAS,
                 onUpdateYFraction = { nextY ->
                     coroutineScope.launch { toolDockPrefsStore.saveLeftTabYFraction(nextY) }
                 },
@@ -5500,7 +5677,7 @@ private fun NotebookPagePane(
             transformMatrix = transformMatrix,
             isDarkTheme = isDarkTheme,
             isOledDeepBlack = palette.isOledDeepBlack,
-            lastCursorScreenPx = lastCursorScreenPx,
+            lastCursorScreenPx = if (showPieMenu) utilityState.lastCursorScreenPx else Offset.Unspecified,
             pieMenuCommitTick = pieMenuCommitTick,
             coroutineScope = coroutineScope,
             presetStore = presetStore,
@@ -5820,20 +5997,117 @@ private fun NotebookPagePane(
             },
             onShowLeftPageDrawerChange = onShowLeftPageDrawerChange,
             onPaperConfigUpdated = { updated ->
+                val prevMode = paperConfig.canvasMode
+                val nextMode = updated.canvasMode
+                val pageIdSnap = latestTargetPageId
+                val nbId = target.notebookId
                 paperConfig = updated
-                pageThumbnailRenderer.invalidatePage(target.pageId)
+                pageThumbnailRenderer.invalidatePage(pageIdSnap)
                 externalDrawTick++
-                coroutineScope.launch(Dispatchers.IO) {
-                    val existing = database.pageDao().getPageById(target.pageId)
-                    if (existing != null) {
-                        database.pageDao().upsertPage(
-                            existing.copy(
-                                canvasMode = updated.canvasMode,
-                                templateType = updated.templateType,
-                                updatedAtEpochMs = System.currentTimeMillis()
+                coroutineScope.launch(kotlinx.coroutines.NonCancellable) {
+                    // Flush all in-memory journal mutations BEFORE database canvasMode flips paneKey.
+                    withContext(Dispatchers.IO) {
+                        continuousSessionManager?.flushAllJournals()
+                        strokeJournal?.flushAndSync()
+                    }
+                    if (prevMode == CanvasMode.INFINITE_CANVAS && nextMode == CanvasMode.FIXED_PAGE) {
+                        val sourceBinding = resolveBindingForPage(pageIdSnap)
+                        val holder = sourceBinding?.canvasStateHolder ?: canvasStateHolder
+                        val targetJournal = sourceBinding?.strokeJournal ?: strokeJournal
+                        val currentStrokes = persistedStrokesFrom(holder)
+                        val currentObjects = holder.allPageObjects()
+                        val slices = withContext(Dispatchers.Default) {
+                            hu.bdev.stylusnote.data.export.InfiniteCanvasPdfPaginator
+                                .reflowInfiniteContentToFixedPages(
+                                    strokes = currentStrokes,
+                                    objects = currentObjects,
+                                    targetDimensions = updated.pageDimensions,
+                                    templateType = updated.templateType
+                                )
+                        }
+                        if (slices.isNotEmpty() &&
+                            (slices.size > 1 || slices[0].first !== currentStrokes || slices[0].second !== currentObjects)
+                        ) {
+                            val firstSlice = slices[0]
+                            val firstDry = firstSlice.first.map { StrokeBinarySerializer.toIndexedDryStroke(it).first }
+                            val firstMetas = firstSlice.first
+                                .mapNotNull { rec -> rec.shapeMeta?.let { rec.id to it } }
+                                .toMap()
+                            holder.restoreLoadedStrokes(firstDry, firstMetas)
+                            holder.restoreLoadedObjects(firstSlice.second)
+                            sourceBinding?.dryInkRasterCache?.clearAll()
+                            dryInkRasterCache.clearAll()
+                            targetJournal?.replaceSnapshotContent(firstSlice.first, firstSlice.second)
+                            if (slices.size > 1) {
+                                withContext(Dispatchers.IO) {
+                                    val allPages = database.pageDao().getPagesForNotebook(nbId)
+                                    val curPage = allPages.firstOrNull { it.id == pageIdSnap }
+                                        ?: database.pageDao().getPageById(pageIdSnap)
+                                    if (curPage != null) {
+                                        val insertAfterIdx = curPage.pageIndexInNotebook
+                                        val extraCount = slices.size - 1
+                                        val now = System.currentTimeMillis()
+                                        val shifted = allPages
+                                            .filter { it.pageIndexInNotebook > insertAfterIdx }
+                                            .sortedByDescending { it.pageIndexInNotebook }
+                                            .map { it.copy(pageIndexInNotebook = it.pageIndexInNotebook + extraCount) }
+                                        for (p in shifted) {
+                                            database.pageDao().upsertPage(p)
+                                        }
+                                        val matchedPreset = PageSizePreset.entries.firstOrNull {
+                                            it.dimensionsPt == updated.pageDimensions
+                                        } ?: curPage.pageSizePreset
+                                        for (sIdx in 1 until slices.size) {
+                                            val sliceData = slices[sIdx]
+                                            val newPageId = UUID.randomUUID().toString()
+                                            val extraEntity = PageEntity(
+                                                id = newPageId,
+                                                notebookId = nbId,
+                                                pageIndexInNotebook = insertAfterIdx + sIdx,
+                                                canvasMode = CanvasMode.FIXED_PAGE,
+                                                pageSizePreset = matchedPreset,
+                                                templateType = updated.templateType,
+                                                createdAtEpochMs = now,
+                                                updatedAtEpochMs = now
+                                            )
+                                            val extraJournal = StrokeJournal(
+                                                pageDirectory = File(context.filesDir, "pages/$newPageId")
+                                            )
+                                            try {
+                                                extraJournal.replaceSnapshotContent(sliceData.first, sliceData.second)
+                                            } finally {
+                                                extraJournal.close(compactBeforeClose = false)
+                                            }
+                                            database.pageDao().upsertPage(extraEntity)
+                                        }
+                                    }
+                                }
+                            }
+                            onShowWorkspaceBanner(
+                                if (slices.size > 1) {
+                                    "Végtelen vászon tartalma ${slices.size} fix oldalra tördelve (adatvesztés nélkül)."
+                                } else {
+                                    "Végtelen vászon tartalma a fix lapon belülre igazítva."
+                                }
                             )
-                        )
-                        CloudSyncScheduler.notifyDatabaseMetadataChanged(context)
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        val existing = database.pageDao().getPageById(pageIdSnap)
+                        if (existing != null) {
+                            val matchedPreset = PageSizePreset.entries.firstOrNull {
+                                it.dimensionsPt == updated.pageDimensions
+                            } ?: existing.pageSizePreset
+                            database.pageDao().upsertPage(
+                                existing.copy(
+                                    canvasMode = updated.canvasMode,
+                                    pageSizePreset = matchedPreset,
+                                    templateType = updated.templateType,
+                                    updatedAtEpochMs = System.currentTimeMillis()
+                                )
+                            )
+                            CloudSyncScheduler.notifyDatabaseMetadataChanged(context)
+                        }
                     }
                 }
             },
@@ -5850,6 +6124,17 @@ private fun NotebookPagePane(
                 externalDrawTick++
                 historyRevisionTick++
                 viewportTransformTick++
+            },
+            transformMatrix = transformMatrix,
+            viewportSize = viewportSize,
+            viewportTransformTick = viewportTransformTick,
+            onApplyInfiniteCameraTransform = { nextScale, nextPanX, nextPanY ->
+                transformMatrix.setTransform(scale = nextScale, panXPx = nextPanX, panYPx = nextPanY)
+                dryInkRasterCache.onGestureSettled(transformMatrix.scale)
+                syncZoomPercentFromMatrix()
+                bumpOverlayTransformTickIfVisible()
+                externalDrawTick++
+                if (hasHydratedPageContent && benchmarkStrokeCount == 0) viewportSaveTick++
             }
         )
     }
@@ -6143,8 +6428,90 @@ private fun NotebookPageWorkspaceDialogs(
     onShowWorkspaceBanner: (String) -> Unit,
     onDismissCodeBlockEdit: () -> Unit,
     onDismissLatexEdit: () -> Unit,
-    onMarkPageMutated: (String) -> Unit
+    onMarkPageMutated: (String) -> Unit,
+    transformMatrix: CanvasTransformMatrix? = null,
+    viewportSize: IntSize = IntSize.Zero,
+    viewportTransformTick: Long = 0L,
+    onApplyInfiniteCameraTransform: ((scale: Float, panXPx: Float, panYPx: Float) -> Unit)? = null
 ) {
+    if (showLeftPageDrawer && paperConfig.canvasMode == CanvasMode.INFINITE_CANVAS && transformMatrix != null) {
+        InfiniteCanvasMinimapDrawerOverlay(
+            canvasStateHolder = canvasStateHolder,
+            transformMatrix = transformMatrix,
+            viewportSize = viewportSize,
+            viewportTransformTick = viewportTransformTick,
+            onNavigateToDocPoint = { docPt ->
+                if (viewportSize.width > 0 && viewportSize.height > 0) {
+                    val scale = transformMatrix.scale
+                    val (panX, panY) = InfiniteCanvasMinimapGeometry.computePanToCenterDocPoint(
+                        targetDocPt = docPt,
+                        scale = scale,
+                        viewportWidthPx = viewportSize.width,
+                        viewportHeightPx = viewportSize.height
+                    )
+                    onApplyInfiniteCameraTransform?.invoke(scale, panX, panY)
+                }
+            },
+            onJumpToStart = {
+                if (viewportSize.width > 0 && viewportSize.height > 0) {
+                    val contentBounds = InfiniteCanvasMinimapGeometry.computeContentBounds(
+                        strokeBounds = canvasStateHolder.allStrokesSorted().map { it.bounds },
+                        objectBounds = canvasStateHolder.allPageObjects().map { it.bounds }
+                    )
+                    val targetPt = if (contentBounds != null) {
+                        DocPoint(
+                            xPt = contentBounds.leftPt + minOf(contentBounds.widthPt * 0.5f, 380f),
+                            yPt = contentBounds.topPt + minOf(contentBounds.heightPt * 0.5f, 260f)
+                        )
+                    } else {
+                        DocPoint(paperConfig.pageDimensions.widthPt * 0.5f, 260f)
+                    }
+                    val fitScale = transformMatrix.baseFitScale
+                    val (panX, panY) = InfiniteCanvasMinimapGeometry.computePanToCenterDocPoint(
+                        targetDocPt = targetPt,
+                        scale = fitScale,
+                        viewportWidthPx = viewportSize.width,
+                        viewportHeightPx = viewportSize.height
+                    )
+                    onApplyInfiniteCameraTransform?.invoke(fitScale, panX, panY)
+                }
+            },
+            onJumpToLatest = {
+                if (viewportSize.width > 0 && viewportSize.height > 0) {
+                    val latestStroke = canvasStateHolder.allStrokesSorted().maxByOrNull { it.zIndex }
+                    val latestObj = canvasStateHolder.allPageObjects().maxByOrNull { it.zOrder }
+                    val targetBounds = latestStroke?.bounds ?: latestObj?.bounds
+                    if (targetBounds != null) {
+                        val scale = transformMatrix.scale
+                        val (panX, panY) = InfiniteCanvasMinimapGeometry.computePanToCenterDocPoint(
+                            targetDocPt = DocPoint(targetBounds.centerXPt, targetBounds.centerYPt),
+                            scale = scale,
+                            viewportWidthPx = viewportSize.width,
+                            viewportHeightPx = viewportSize.height
+                        )
+                        onApplyInfiniteCameraTransform?.invoke(scale, panX, panY)
+                    }
+                }
+            },
+            onFitAllContent = {
+                if (viewportSize.width > 0 && viewportSize.height > 0) {
+                    val contentBounds = InfiniteCanvasMinimapGeometry.computeContentBounds(
+                        strokeBounds = canvasStateHolder.allStrokesSorted().map { it.bounds },
+                        objectBounds = canvasStateHolder.allPageObjects().map { it.bounds }
+                    )
+                    if (contentBounds != null) {
+                        val (fitScale, panX, panY) = InfiniteCanvasMinimapGeometry.computeFitAllTransform(
+                            contentBounds = contentBounds,
+                            viewportWidthPx = viewportSize.width,
+                            viewportHeightPx = viewportSize.height
+                        )
+                        onApplyInfiniteCameraTransform?.invoke(fitScale, panX, panY)
+                    }
+                }
+            },
+            onDismiss = { onShowLeftPageDrawerChange(false) }
+        )
+    }
     if (showLeftPageDrawer && paperConfig.canvasMode == CanvasMode.FIXED_PAGE) {
         LeftPageDrawerOverlay(
             pages = notebookPages,
@@ -6436,15 +6803,29 @@ internal fun CanvasTopToolbar(
     onOpenAiCopilot: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val surfacePalette = LocalStylusSurfacePalette.current
+    val surf = MaterialTheme.colorScheme.surface
+    val isDarkSurface = surfacePalette.isOledDeepBlack ||
+        (0.2126f * surf.red + 0.7152f * surf.green + 0.0722f * surf.blue) < 0.35f
+
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomStart = 0.dp, bottomEnd = 10.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        tonalElevation = 1.dp,
-        shadowElevation = 1.dp,
+        color = if (isDarkSurface) {
+            surfacePalette.groupedCardBackground.copy(alpha = 0.97f)
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+        },
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 2.dp,
+        shadowElevation = 2.dp,
         border = BorderStroke(
-            width = 0.75.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+            width = if (isDarkSurface) 1.dp else 0.75.dp,
+            color = if (isDarkSurface) {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+            }
         )
     ) {
         Row(
@@ -6461,6 +6842,7 @@ internal fun CanvasTopToolbar(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Vissza a polcra",
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -6469,6 +6851,7 @@ internal fun CanvasTopToolbar(
                 text = notebookTitle.ifBlank { "Jegyzet" },
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 260.dp)
@@ -6477,11 +6860,12 @@ internal fun CanvasTopToolbar(
             CloudSyncStatusBadgeButton(
                 onOpenSettingsDialog = onOpenCloudBackupDialog,
                 size = 30.dp,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.88f),
                 onQuickSyncTriggered = onCloudQuickSyncTriggered
             )
 
             VerticalDivider(
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
                 modifier = Modifier
                     .padding(horizontal = 4.dp)
                     .height(18.dp)
@@ -6489,7 +6873,9 @@ internal fun CanvasTopToolbar(
 
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -6503,6 +6889,7 @@ internal fun CanvasTopToolbar(
                         Icon(
                             imageVector = Icons.Default.Remove,
                             contentDescription = "Kicsinyítés",
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(15.dp)
                         )
                     }
@@ -6519,6 +6906,7 @@ internal fun CanvasTopToolbar(
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "Nagyítás",
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(15.dp)
                         )
                     }
@@ -6526,6 +6914,7 @@ internal fun CanvasTopToolbar(
             }
 
             VerticalDivider(
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
                 modifier = Modifier
                     .padding(horizontal = 4.dp)
                     .height(18.dp)
@@ -6537,7 +6926,8 @@ internal fun CanvasTopToolbar(
                     onOpenAiCopilot()
                 },
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -6547,14 +6937,14 @@ internal fun CanvasTopToolbar(
                     Icon(
                         imageVector = StylusIcons.StarFourPoint,
                         contentDescription = "AI funkciók",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "AI",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
@@ -6576,7 +6966,7 @@ internal fun CanvasTopToolbar(
                         "Felső menü rögzítve (elrejtés engedélyezése)"
                     },
                     tint = if (isAutoHideEnabled) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
                     } else {
                         MaterialTheme.colorScheme.primary
                     },
@@ -6624,6 +7014,7 @@ private fun ZoomPercentLabel(
             text = "${zoomPercentProvider()}%",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
             maxLines = 1,
             softWrap = false

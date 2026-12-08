@@ -95,6 +95,24 @@ class OneEuroFilterTest {
     }
 
     @Test
+    fun lightStabilizationKeepsPhaseLagLowDuringHandwritingMotion() {
+        val filter = OneEuroFilter(initialStabilizationPercent = 15f)
+        assertFalse(filter.isBypassed)
+
+        // Moderate handwriting sweep at ~1200 pt/s across 50 ms at 240 Hz
+        var lastOut = FilteredPoint(0f, 0f)
+        var lastRawX = 0f
+        for (i in 0..12) {
+            val tNs = i * 4_166_667L
+            lastRawX = i * 5f
+            lastOut = filter.filterNanos(lastRawX, lastRawX * 0.4f, tNs)
+        }
+
+        val lagPt = abs(lastRawX - lastOut.x)
+        assertTrue("Expected tight handwriting tracking at 15% stab, got $lagPt pt", lagPt < 4.5f)
+    }
+
+    @Test
     fun parameterMappingMonotonicallyDecreasesMinCutoffAndBeta() {
         val low = OneEuroFilter(10f)
         val mid = OneEuroFilter(50f)
@@ -104,8 +122,8 @@ class OneEuroFilterTest {
         assertTrue(mid.currentMinCutoffHz > high.currentMinCutoffHz)
         assertTrue(low.currentBeta > mid.currentBeta)
         assertTrue(mid.currentBeta > high.currentBeta)
-        assertTrue(high.currentMinCutoffHz > 0.3 && high.currentMinCutoffHz < 0.4)
-        assertEquals(0.008, high.currentBeta, 1e-6)
+        assertEquals(1.0, high.currentMinCutoffHz, 1e-6)
+        assertEquals(0.015, high.currentBeta, 1e-6)
         assertTrue(PI > 3.14)
     }
 }

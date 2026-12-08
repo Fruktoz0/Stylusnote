@@ -158,14 +158,14 @@ class BrushPresetStore(private val context: Context) {
                 sizePt = 1.0f,
                 colorArgb = 0xFF1A56DB.toInt(),
                 opacity = 1.0f,
-                stabilizationPercent = 15f
+                stabilizationPercent = 0f
             ),
             BrushConfig(
                 toolType = BrushToolType.FOUNTAIN_PEN,
                 sizePt = 4.0f,
                 colorArgb = 0xFF334155.toInt(),
                 opacity = 1.0f,
-                stabilizationPercent = 25f
+                stabilizationPercent = 10f
             ),
             BrushConfig(
                 toolType = BrushToolType.HIGHLIGHTER,
@@ -179,7 +179,7 @@ class BrushPresetStore(private val context: Context) {
                 sizePt = 2.0f,
                 colorArgb = 0xFFD92D20.toInt(),
                 opacity = 1.0f,
-                stabilizationPercent = 30f
+                stabilizationPercent = 10f
             ),
             BrushConfig(
                 toolType = BrushToolType.HIGHLIGHTER,
@@ -790,6 +790,57 @@ fun BrushSettingsPopover(
                                     }
                                 }
                             }
+                        } else if (currentConfig.toolType == BrushToolType.FILL_BUCKET) {
+                            StudioSectionCard {
+                                SettingSliderHeader(
+                                    title = "Kitöltés erőssége",
+                                    valueBadge = "${(currentConfig.effectiveOpacity() * 100f).roundToInt()}%"
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(0.18f, 0.28f, 0.40f, 0.55f).forEach { presetAlpha ->
+                                        val isSelected = kotlin.math.abs(currentConfig.effectiveOpacity() - presetAlpha) < 0.03f
+                                        Surface(
+                                            onClick = { onConfigChange(currentConfig.copy(opacity = presetAlpha)) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isSelected) {
+                                                surfacePalette.activePillBackground
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            border = if (isSelected) {
+                                                BorderStroke(1.25.dp, MaterialTheme.colorScheme.primary)
+                                            } else null,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(32.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = "${(presetAlpha * 100f).roundToInt()}%",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Slider(
+                                    value = currentConfig.effectiveOpacity(),
+                                    onValueChange = { nextOpacity ->
+                                        onConfigChange(currentConfig.copy(opacity = nextOpacity))
+                                    },
+                                    valueRange = BrushConfig.MIN_FILL_OPACITY..BrushConfig.MAX_FILL_OPACITY
+                                )
+                                Text(
+                                    text = "Koppints egy zárt vagy majdnem zárt alakzat belsejébe — a szín a szöveg alá kerül.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         } else {
                             // Stage 1 Essential 1: Quick Thickness Pills + Slider
                             StudioSectionCard {
@@ -1027,7 +1078,10 @@ fun BrushSettingsPopover(
                             }
 
                             // Stage 2 Only: Opacity + 1-Euro Stabilization + Presets + Pressure Curve + Hold-to-Snap
-                            if (showFullSections && currentConfig.toolType != BrushToolType.CLOZE_TAPE) {
+                            if (showFullSections &&
+                                currentConfig.toolType != BrushToolType.CLOZE_TAPE &&
+                                currentConfig.toolType != BrushToolType.FILL_BUCKET
+                            ) {
                                 Column(
                                     modifier = Modifier.progressiveStudioReveal(stage2RevealFraction),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1690,7 +1744,45 @@ private fun LiveBrushPreviewCard(
                 y += stepPx
             }
 
-            if (config.toolType == BrushToolType.CLOZE_TAPE) {
+            if (config.toolType == BrushToolType.FILL_BUCKET) {
+                val fillRect = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx(), 12.dp.toPx())
+                val padX = 28.dp.toPx()
+                val padY = 8.dp.toPx()
+                val boxW = (size.width - padX * 2f).coerceAtLeast(48f)
+                val boxH = (size.height - padY * 2f).coerceAtLeast(24f)
+                val fillRgb = Color(
+                    (config.colorArgb and 0x00FFFFFF) or
+                        (((config.effectiveOpacity() * 255f).roundToInt().coerceIn(30, 170)) shl 24)
+                )
+                drawRoundRect(
+                    color = fillRgb,
+                    topLeft = Offset(padX, padY),
+                    size = androidx.compose.ui.geometry.Size(boxW, boxH),
+                    cornerRadius = fillRect
+                )
+                val borderInk = if (isOledMode) Color(0xFFE2E8F0) else Color(0xFF1E293B)
+                drawRoundRect(
+                    color = borderInk,
+                    topLeft = Offset(padX, padY),
+                    size = androidx.compose.ui.geometry.Size(boxW, boxH),
+                    cornerRadius = fillRect,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                val wavePath = Path().apply {
+                    val midY = size.height * 0.5f
+                    moveTo(padX + 18.dp.toPx(), midY + 2.dp.toPx())
+                    cubicTo(
+                        padX + boxW * 0.35f, midY - 10.dp.toPx(),
+                        padX + boxW * 0.62f, midY + 10.dp.toPx(),
+                        padX + boxW - 18.dp.toPx(), midY - 2.dp.toPx()
+                    )
+                }
+                drawPath(
+                    path = wavePath,
+                    color = borderInk,
+                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                )
+            } else if (config.toolType == BrushToolType.CLOZE_TAPE) {
                 val bandH = (config.clampedSizePt * 1.4f).dp.toPx().coerceIn(14f, size.height * 0.62f)
                 val padX = 20.dp.toPx()
                 val cy = size.height * 0.5f

@@ -806,6 +806,70 @@ sealed interface PageObject {
 
         override fun withCanonicalColorOrNull(canonicalColorArgb: Int): PageObject? = null
     }
+
+    /**
+     * Vectorized closed fill region rendered in Layer 2b beneath ink/text so handwritten notes inside
+     * the colored shape stay crisp and legible in both Light and OLED Dark themes.
+     */
+    data class FillRegionObject(
+        override val id: String,
+        override val zOrder: Long,
+        override val bounds: DocRect,
+        val outerContour: List<DocPoint>,
+        val holeContours: List<List<DocPoint>> = emptyList(),
+        val canonicalColorArgb: Int = BrushConfig.DEFAULT_FILL_COLOR_ARGB,
+        val opacity: Float = BrushConfig.DEFAULT_FILL_OPACITY,
+        val rotationRadians: Float = 0f
+    ) : PageObject {
+        override fun transform(affine: AffineTransform2D): PageObject {
+            val mappedOuter = outerContour.map { affine.transformPoint(it.xPt, it.yPt) }
+            val mappedHoles = holeContours.map { hole ->
+                hole.map { affine.transformPoint(it.xPt, it.yPt) }
+            }
+            val computedBounds = computeBoundsFromContour(mappedOuter) ?: affine.transformRect(bounds)
+            val deltaRot = atan2(affine.shearY, affine.scaleX)
+            return copy(
+                bounds = computedBounds,
+                outerContour = mappedOuter,
+                holeContours = mappedHoles,
+                rotationRadians = rotationRadians + deltaRot
+            )
+        }
+
+        override fun duplicateWith(
+            newId: String,
+            newZOrder: Long,
+            affine: AffineTransform2D
+        ): PageObject = (transform(affine) as FillRegionObject).copy(
+            id = newId,
+            zOrder = newZOrder
+        )
+
+        override fun withCanonicalColorOrNull(canonicalColorArgb: Int): PageObject =
+            copy(canonicalColorArgb = (0xFF shl 24) or (canonicalColorArgb and 0x00FFFFFF))
+
+        companion object {
+            fun computeBoundsFromContour(contour: List<DocPoint>): DocRect? {
+                if (contour.isEmpty()) return null
+                var minX = Float.POSITIVE_INFINITY
+                var minY = Float.POSITIVE_INFINITY
+                var maxX = Float.NEGATIVE_INFINITY
+                var maxY = Float.NEGATIVE_INFINITY
+                for (i in 0 until contour.size) {
+                    val p = contour[i]
+                    if (p.xPt < minX) minX = p.xPt
+                    if (p.yPt < minY) minY = p.yPt
+                    if (p.xPt > maxX) maxX = p.xPt
+                    if (p.yPt > maxY) maxY = p.yPt
+                }
+                return if (minX.isFinite() && minY.isFinite() && maxX.isFinite() && maxY.isFinite()) {
+                    DocRect(minX, minY, kotlin.math.max(maxX, minX + 1f), kotlin.math.max(maxY, minY + 1f))
+                } else {
+                    null
+                }
+            }
+        }
+    }
 }
 
 enum class ClozeTapePattern(val displayNameHu: String) {
@@ -828,7 +892,9 @@ object ObjectAttachmentGeometry {
             obj is PageObject.TableObject
 
     fun isUnderInkRenderedObject(obj: PageObject): Boolean =
-        isUnderInkAttachableObject(obj) || obj is PageObject.InkCalloutObject
+        isUnderInkAttachableObject(obj) ||
+            obj is PageObject.InkCalloutObject ||
+            obj is PageObject.FillRegionObject
 
     fun rotationRadiansOf(obj: PageObject): Float = when (obj) {
         is PageObject.ImageObject -> obj.rotationRadians

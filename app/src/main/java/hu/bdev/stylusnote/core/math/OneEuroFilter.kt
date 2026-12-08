@@ -21,12 +21,12 @@ data class FilteredPoint(
  * - `percent <= 0f`: Filter is bypassed (`isBypassed == true`); raw coordinates are returned
  *   untouched with zero latency (Section 4 & 5.1).
  * - For `percent in (0f, 100f]`, let normalized factor `u = (percent / 100.0).coerceIn(0.0, 1.0)`:
- *   - `minCutoff(u) = 4.5 * (0.35 / 4.5)^u` Hz
- *     Exponentially maps from `4.5 Hz` (light smoothing at 1%) down to `0.35 Hz` (heavy
- *     smoothing at 100%) for steady slow strokes.
- *   - `beta(u) = 0.08 - 0.072 * u`
- *     Linearly scales from `0.08` down to `0.008` so higher stabilization dampens sudden jitter
- *     spikes while still elevating cutoff proportionally to stylus speed.
+ *   - `minCutoff(u) = 12.0 * (1.0 / 12.0)^u` Hz
+ *     Exponentially maps from `12.0 Hz` (~13 ms phase lag at 1%) down to `1.0 Hz` (strong
+ *     smoothing at 100%) for steady slow strokes without sluggishness in normal handwriting.
+ *   - `beta(u) = 0.14 - 0.125 * u`
+ *     Linearly scales from `0.14` down to `0.015` so normal pen strokes track tightly while higher
+ *     stabilization still dampens jitter spikes.
  *   - `dCutoff = 1.0` Hz (constant cutoff for the velocity derivative low-pass filter).
  *
  * Call [reset] on every `ACTION_DOWN` / new stroke start. Feed only real stylus samples (never
@@ -180,10 +180,10 @@ class OneEuroFilter(
     }
 
     companion object {
-        private const val MIN_CUTOFF_AT_LOW_HZ = 4.5
-        private const val MIN_CUTOFF_AT_HIGH_HZ = 0.35
-        private const val BETA_AT_LOW = 0.08
-        private const val BETA_AT_HIGH = 0.008
+        private const val MIN_CUTOFF_AT_LOW_HZ = 12.0
+        private const val MIN_CUTOFF_AT_HIGH_HZ = 1.0
+        private const val BETA_AT_LOW = 0.14
+        private const val BETA_AT_HIGH = 0.015
         private const val DERIVATIVE_CUTOFF_HZ = 1.0
         private const val DEFAULT_MIN_CUTOFF_HZ = MIN_CUTOFF_AT_LOW_HZ
         private const val DEFAULT_BETA = BETA_AT_LOW

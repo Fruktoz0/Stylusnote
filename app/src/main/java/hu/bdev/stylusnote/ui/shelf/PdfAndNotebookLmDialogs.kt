@@ -151,33 +151,37 @@ suspend fun exportNotebookPagesToPdfStream(
 ) = withContext(Dispatchers.IO) {
     require(pagesToExport.isNotEmpty()) { "Nincs exportálható oldal." }
     val pdfRenderer = PdfTileRenderer(context.filesDir)
-    val exportManager = PdfExportManager(
-        context = context.applicationContext,
-        pdfTileRenderer = pdfRenderer
-    )
-    val exportablePages = pagesToExport.mapIndexed { idx, entity ->
-        val pageDir = File(context.filesDir, "pages/${entity.id}")
-        val journal = StrokeJournal(pageDirectory = pageDir)
-        val recovery = try {
-            journal.openAndRecover()
-        } finally {
-            // Read-only export must close its WAL channel immediately so editing does not collide.
-            journal.closeBlocking(compactBeforeClose = false)
+    try {
+        val exportManager = PdfExportManager(
+            context = context.applicationContext,
+            pdfTileRenderer = pdfRenderer
+        )
+        val exportablePages = pagesToExport.mapIndexed { idx, entity ->
+            val pageDir = File(context.filesDir, "pages/${entity.id}")
+            val journal = StrokeJournal(pageDirectory = pageDir)
+            val recovery = try {
+                journal.openAndRecover()
+            } finally {
+                // Read-only export must close its WAL channel immediately so editing does not collide.
+                journal.closeBlocking(compactBeforeClose = false)
+            }
+            val paperConfig = entity.pageSizePreset.toPagePaperConfig(
+                canvasMode = entity.canvasMode,
+                templateType = entity.templateType
+            )
+            ExportablePdfPage(
+                pageNumberOneBased = idx + 1,
+                paperConfig = paperConfig,
+                strokes = recovery.strokes,
+                objects = recovery.objects,
+                backgroundPdfAssetId = entity.pdfAssetId,
+                backgroundPdfPageIndex = entity.pdfPageIndex
+            )
         }
-        val paperConfig = entity.pageSizePreset.toPagePaperConfig(
-            canvasMode = entity.canvasMode,
-            templateType = entity.templateType
-        )
-        ExportablePdfPage(
-            pageNumberOneBased = idx + 1,
-            paperConfig = paperConfig,
-            strokes = recovery.strokes,
-            objects = recovery.objects,
-            backgroundPdfAssetId = entity.pdfAssetId,
-            backgroundPdfPageIndex = entity.pdfPageIndex
-        )
+        exportManager.exportPagesToPdf(exportablePages, outputStream)
+    } finally {
+        pdfRenderer.close()
     }
-    exportManager.exportPagesToPdf(exportablePages, outputStream)
 }
 
 /**

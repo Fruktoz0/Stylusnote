@@ -67,6 +67,12 @@ class NotebookUtilityUiState {
     var lastAiFormatTxId by mutableStateOf<String?>(null)
     var lastAiFormatPendingSinglePage by mutableStateOf(false)
 
+    // Non-snapshot hot-path fields so stylus DOWN/MOVE/UP updates never trigger Compose recomposition.
+    var lastCursorScreenPx: androidx.compose.ui.geometry.Offset = androidx.compose.ui.geometry.Offset.Unspecified
+    var lastKnownCanUndo: Boolean = false
+    var lastKnownCanRedo: Boolean = false
+    val ocrSyncMarkedPageIds: HashSet<String> = HashSet()
+
     fun toggleRulerCentered(viewportSize: IntSize) {
         if (rulerState.isVisible) {
             rulerState = rulerState.copy(isVisible = false)
@@ -508,53 +514,18 @@ fun NotebookPageUtilityOverlays(
         )
     }
 
-    // 3. Focus Pen Pro Hover Peek ("Varázslencse")
-    val hoverState = utilityState.hoverCursorState
-    if (hoverPeekEnabled && hoverState.isHovering) {
-        val hoverSlot = continuousLayout?.findSlotAtWorkspacePoint(hoverState.docXPt, hoverState.docYPt)
-        val hoverBinding = if (hoverSlot != null) {
-            resolveBindingForPage(hoverSlot.pageId)
-        } else {
-            resolveBindingForPage(activePageId)
-        }
-        val localX = hoverState.docXPt - (hoverBinding?.originXPt ?: 0f)
-        val localY = hoverState.docYPt - (hoverBinding?.originYPt ?: 0f)
-        val hoverTarget = hoverBinding?.let { b ->
-            HoverPeekResolver.resolveTargetAt(
-                docXPt = localX,
-                docYPt = localY,
-                pageObjects = b.canvasStateHolder.allPageObjects(),
-                revealedClozeTapeIds = revealedClozeTapeIds
-            )
-        }
-        HoverPeekBubbleOverlay(
-            enabled = hoverPeekEnabled && utilityState.activeCalloutId == null,
-            isHovering = hoverState.isHovering,
-            target = hoverTarget,
-            hoverScreenXPx = hoverState.screenXPx,
-            hoverScreenYPx = hoverState.screenYPx,
-            containerSizePx = viewportSize,
-            isOledMode = isOledMode,
-            clozeUnderlyingStrokesProvider = { clozePeek: HoverPeekTarget.ClozePeek ->
-                val b = hoverBinding ?: return@HoverPeekBubbleOverlay emptyList()
-                val rect = clozePeek.clozeTape.bounds
-                val matchedEntries = b.canvasStateHolder.spatialIndex.queryRect(rect)
-                matchedEntries.mapNotNull { spatialEntry ->
-                    val entry = b.canvasStateHolder.getStroke(spatialEntry.id) ?: return@mapNotNull null
-                    if (entry.isHighlighter) return@mapNotNull null
-                    StrokeBinarySerializer.fromIndexedDryStroke(
-                        entry = entry,
-                        brushConfig = BrushConfig(
-                            sizePt = entry.stroke.brush.size,
-                            colorArgb = entry.stroke.brush.colorIntArgb
-                        ),
-                        shapeMeta = b.canvasStateHolder.getShapeMeta(spatialEntry.id)
-                    )
-                }
-            },
-            modifier = modifier
-        )
-    }
+    // 3. Focus Pen Pro Hover Peek ("Varázslencse") — isolated scope so hover moves never recompose sibling overlays
+    HoverPeekScopedOverlay(
+        utilityState = utilityState,
+        activePageId = activePageId,
+        continuousLayout = continuousLayout,
+        viewportSize = viewportSize,
+        isOledMode = isOledMode,
+        hoverPeekEnabled = hoverPeekEnabled,
+        revealedClozeTapeIds = revealedClozeTapeIds,
+        resolveBindingForPage = resolveBindingForPage,
+        modifier = modifier
+    )
 
     // 4. Magnetic Ruler & Protractor Overlay
     MagneticRulerOverlay(
@@ -609,6 +580,66 @@ fun NotebookPageUtilityOverlays(
                     objectIds = emptySet()
                 )
                 onNoticeBanner("Piszkozat átemelve kijelölésként — pozicionáld vagy méretezd át.")
+            }
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun HoverPeekScopedOverlay(
+    utilityState: NotebookUtilityUiState,
+    activePageId: String,
+    continuousLayout: ContinuousPageLayout?,
+    viewportSize: IntSize,
+    isOledMode: Boolean,
+    hoverPeekEnabled: Boolean,
+    revealedClozeTapeIds: Set<String>,
+    resolveBindingForPage: (String) -> UtilityTargetPageContext?,
+    modifier: Modifier = Modifier
+) {
+    val hoverState = utilityState.hoverCursorState
+    if (!hoverPeekEnabled || !hoverState.isHovering) return
+
+    val hoverSlot = continuousLayout?.findSlotAtWorkspacePoint(hoverState.docXPt, hoverState.docYPt)
+    val hoverBinding = if (hoverSlot != null) {
+        resolveBindingForPage(hoverSlot.pageId)
+    } else {
+        resolveBindingForPage(activePageId)
+    }
+    val localX = hoverState.docXPt - (hoverBinding?.originXPt ?: 0f)
+    val localY = hoverState.docYPt - (hoverBinding?.originYPt ?: 0f)
+    val hoverTarget = hoverBinding?.let { b ->
+        HoverPeekResolver.resolveTargetAt(
+            docXPt = localX,
+            docYPt = localY,
+            pageObjects = b.canvasStateHolder.allPageObjects(),
+            revealedClozeTapeIds = revealedClozeTapeIds
+        )
+    }
+    HoverPeekBubbleOverlay(
+        enabled = hoverPeekEnabled && utilityState.activeCalloutId == null,
+        isHovering = hoverState.isHovering,
+        target = hoverTarget,
+        hoverScreenXPx = hoverState.screenXPx,
+        hoverScreenYPx = hoverState.screenYPx,
+        containerSizePx = viewportSize,
+        isOledMode = isOledMode,
+        clozeUnderlyingStrokesProvider = { clozePeek: HoverPeekTarget.ClozePeek ->
+            val b = hoverBinding ?: return@HoverPeekBubbleOverlay emptyList()
+            val rect = clozePeek.clozeTape.bounds
+            val matchedEntries = b.canvasStateHolder.spatialIndex.queryRect(rect)
+            matchedEntries.mapNotNull { spatialEntry ->
+                val entry = b.canvasStateHolder.getStroke(spatialEntry.id) ?: return@mapNotNull null
+                if (entry.isHighlighter) return@mapNotNull null
+                StrokeBinarySerializer.fromIndexedDryStroke(
+                    entry = entry,
+                    brushConfig = BrushConfig(
+                        sizePt = entry.stroke.brush.size,
+                        colorArgb = entry.stroke.brush.colorIntArgb
+                    ),
+                    shapeMeta = b.canvasStateHolder.getShapeMeta(spatialEntry.id)
+                )
             }
         },
         modifier = modifier

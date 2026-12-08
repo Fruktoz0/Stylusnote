@@ -54,6 +54,7 @@ object StrokeBinarySerializer {
     private const val OBJECT_TAG_TABLE: Int = 10
     private const val OBJECT_TAG_INK_CALLOUT: Int = 11
     private const val OBJECT_TAG_TOC_CARD: Int = 12
+    private const val OBJECT_TAG_FILL_REGION: Int = 13
 
     fun encodeStrokeRecord(record: PersistedStrokeRecord): ByteArray {
         val baos = ByteArrayOutputStream(256)
@@ -295,6 +296,7 @@ object StrokeBinarySerializer {
             is PageObject.TableObject -> OBJECT_TAG_TABLE
             is PageObject.InkCalloutObject -> OBJECT_TAG_INK_CALLOUT
             is PageObject.TocCardObject -> OBJECT_TAG_TOC_CARD
+            is PageObject.FillRegionObject -> OBJECT_TAG_FILL_REGION
         }
         out.writeByte(tag)
         writeIdentifier(out, obj.id)
@@ -418,6 +420,24 @@ object StrokeBinarySerializer {
                     out.writeBoolean(entry.isBookmark)
                     out.writeInt(entry.colorArgb)
                 }
+            }
+            is PageObject.FillRegionObject -> {
+                out.writeInt(obj.outerContour.size)
+                for (pt in obj.outerContour) {
+                    out.writeFloat(pt.xPt)
+                    out.writeFloat(pt.yPt)
+                }
+                out.writeInt(obj.holeContours.size)
+                for (hole in obj.holeContours) {
+                    out.writeInt(hole.size)
+                    for (pt in hole) {
+                        out.writeFloat(pt.xPt)
+                        out.writeFloat(pt.yPt)
+                    }
+                }
+                out.writeInt(obj.canonicalColorArgb)
+                out.writeFloat(obj.opacity)
+                out.writeFloat(obj.rotationRadians)
             }
         }
 
@@ -660,6 +680,36 @@ object StrokeBinarySerializer {
                     bounds = bounds,
                     title = title,
                     entries = entries
+                )
+            }
+            OBJECT_TAG_FILL_REGION -> {
+                val outerCount = input.readInt().coerceIn(0, 50_000)
+                val outer = ArrayList<DocPoint>(outerCount)
+                for (i in 0 until outerCount) {
+                    outer.add(DocPoint(input.readFloat(), input.readFloat()))
+                }
+                val holeCount = input.readInt().coerceIn(0, 1_000)
+                val holes = ArrayList<List<DocPoint>>(holeCount)
+                for (h in 0 until holeCount) {
+                    val cnt = input.readInt().coerceIn(0, 50_000)
+                    val hole = ArrayList<DocPoint>(cnt)
+                    for (j in 0 until cnt) {
+                        hole.add(DocPoint(input.readFloat(), input.readFloat()))
+                    }
+                    holes.add(hole)
+                }
+                val colorArgb = input.readInt()
+                val opacity = input.readFloat()
+                val rot = input.readFloat()
+                PageObject.FillRegionObject(
+                    id = id,
+                    zOrder = zOrder,
+                    bounds = bounds,
+                    outerContour = outer,
+                    holeContours = holes,
+                    canonicalColorArgb = colorArgb,
+                    opacity = opacity,
+                    rotationRadians = rot
                 )
             }
             else -> throw IOException("Unknown PageObject tag: $tag")

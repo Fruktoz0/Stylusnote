@@ -262,7 +262,8 @@ object SearchTextIndexer {
                 is PageObject.PdfPageRefObject,
                 is PageObject.GeometricShapeObject,
                 is PageObject.ImageObject,
-                is PageObject.TableObject -> Unit
+                is PageObject.TableObject,
+                is PageObject.FillRegionObject -> Unit
             }
         }
         return out
@@ -838,6 +839,10 @@ class InNotebookSearchCoordinator(
                 is PageObject.TocCardObject -> {
                     h = h * 31L + o.title.hashCode().toLong()
                     h = h * 31L + o.entries.size.toLong()
+                }
+                is PageObject.FillRegionObject -> {
+                    h = h * 31L + o.canonicalColorArgb.toLong()
+                    h = h * 31L + o.opacity.toBits().toLong()
                 }
                 else -> Unit
             }

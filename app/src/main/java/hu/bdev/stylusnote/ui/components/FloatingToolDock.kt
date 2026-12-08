@@ -458,6 +458,7 @@ private fun CollapsedDockContent(
 ) {
     val activePenTool = when {
         brushConfig.toolType == BrushToolType.HIGHLIGHTER -> BrushToolType.HIGHLIGHTER
+        brushConfig.toolType == BrushToolType.FILL_BUCKET -> BrushToolType.FILL_BUCKET
         brushConfig.toolType == BrushToolType.CLOZE_TAPE -> BrushToolType.CLOZE_TAPE
         !brushConfig.toolType.isEraser && brushConfig.toolType != BrushToolType.LASSO -> BrushToolType.FOUNTAIN_PEN
         lastDrawingTool == BrushToolType.HIGHLIGHTER -> BrushToolType.HIGHLIGHTER
@@ -570,6 +571,7 @@ private fun iconForTool(toolType: BrushToolType, isDarkTheme: Boolean = false): 
     BrushToolType.PENCIL -> StylusIcons.pencil(isDarkTheme)
     BrushToolType.HIGHLIGHTER -> StylusIcons.highlighter(isDarkTheme)
     BrushToolType.CLOZE_TAPE -> StylusIcons.clozeTape(isDarkTheme)
+    BrushToolType.FILL_BUCKET -> StylusIcons.fillBucket(isDarkTheme)
     BrushToolType.VECTOR_ERASER -> StylusIcons.vectorEraser(isDarkTheme)
     BrushToolType.PRECISION_ERASER -> StylusIcons.precisionEraser(isDarkTheme)
     BrushToolType.LASSO -> StylusIcons.lasso(isDarkTheme)
@@ -590,6 +592,7 @@ private fun ToolButtonsGroup(
     val toolOrder = listOf(
         BrushToolType.FOUNTAIN_PEN,
         BrushToolType.HIGHLIGHTER,
+        BrushToolType.FILL_BUCKET,
         BrushToolType.CLOZE_TAPE,
         BrushToolType.VECTOR_ERASER,
         BrushToolType.PRECISION_ERASER,

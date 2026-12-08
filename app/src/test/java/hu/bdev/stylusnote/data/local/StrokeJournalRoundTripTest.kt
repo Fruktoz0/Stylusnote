@@ -207,6 +207,28 @@ class StrokeJournalRoundTripTest {
                 borderStrokeWidthPt = 1.4f,
                 canonicalBorderColorArgb = 0xFF2563EB.toInt(),
                 hasHeaderRow = true
+            ),
+            PageObject.FillRegionObject(
+                id = "fill-1",
+                zOrder = 115L,
+                bounds = DocRect(40f, 40f, 160f, 120f),
+                outerContour = listOf(
+                    DocPoint(40f, 40f),
+                    DocPoint(160f, 40f),
+                    DocPoint(160f, 120f),
+                    DocPoint(40f, 120f)
+                ),
+                holeContours = listOf(
+                    listOf(
+                        DocPoint(70f, 60f),
+                        DocPoint(110f, 60f),
+                        DocPoint(110f, 95f),
+                        DocPoint(70f, 95f)
+                    )
+                ),
+                canonicalColorArgb = 0xFF34D399.toInt(),
+                opacity = 0.32f,
+                rotationRadians = 0.0f
             )
         )
 
@@ -215,6 +237,9 @@ class StrokeJournalRoundTripTest {
             val decoded = StrokeBinarySerializer.decodePageObject(encoded)
             assertEquals(obj, decoded)
         }
+
+        assertEquals(9, FormatMigrator.toStableToolCode(BrushToolType.FILL_BUCKET))
+        assertEquals(BrushToolType.FILL_BUCKET to false, FormatMigrator.resolveBrushToolWithFallback(9))
     }
 
     @Test
@@ -564,6 +589,57 @@ class StrokeJournalRoundTripTest {
         j3.closeBlocking(compactBeforeClose = false)
         assertTrue(afterDelete.objects.isEmpty())
         assertTrue(afterDelete.strokes.isEmpty())
+    }
+
+    @Test
+    fun concurrentCloseCompactionDoesNotOverwriteNewerSessionOrLoseStrokes() = runBlocking {
+        val pageDir = File(tempRoot, "page-concurrent-gen")
+        val initialStroke = sampleStroke(id = "stroke-initial")
+        val newerStroke = sampleStroke(id = "stroke-newer")
+        val fillObj = PageObject.FillRegionObject(
+            id = "fill-concurrent",
+            zOrder = 1L,
+            bounds = DocRect(10f, 10f, 120f, 90f),
+            outerContour = listOf(
+                DocPoint(10f, 10f),
+                DocPoint(120f, 10f),
+                DocPoint(120f, 90f),
+                DocPoint(10f, 90f)
+            )
+        )
+
+        // Session 1 writes an initial stroke.
+        val j1 = StrokeJournal(pageDirectory = pageDir, fsyncDebounceMs = 0L)
+        j1.openAndRecover()
+        j1.appendAddStrokes(listOf(initialStroke))
+
+        // Unrecovered instance must not compact and wipe files on close.
+        val unrecovered = StrokeJournal(pageDirectory = pageDir, fsyncDebounceMs = 0L)
+        unrecovered.closeBlocking(compactBeforeClose = true)
+
+        // Session 2 opens the same page directory and writes a newer stroke.
+        val j2 = StrokeJournal(pageDirectory = pageDir, fsyncDebounceMs = 0L)
+        val recovered2 = j2.openAndRecover()
+        assertEquals(listOf(initialStroke.id), recovered2.strokes.map { it.id })
+        j2.appendAddStrokes(listOf(newerStroke))
+
+        // Delayed dispose/close on stale session 1 must NOT overwrite session 2's strokes.
+        j1.closeBlocking(compactBeforeClose = true)
+
+        // Verify session 2's strokes survive and replaceSnapshotContent persists across reopen.
+        j2.closeBlocking(compactBeforeClose = true)
+        val j3 = StrokeJournal(pageDirectory = pageDir, fsyncDebounceMs = 0L)
+        val recovered3 = j3.openAndRecover()
+        assertEquals(setOf(initialStroke.id, newerStroke.id), recovered3.strokes.map { it.id }.toSet())
+
+        j3.replaceSnapshotContent(strokes = listOf(newerStroke), objects = listOf(fillObj))
+        j3.closeBlocking(compactBeforeClose = false)
+
+        val j4 = StrokeJournal(pageDirectory = pageDir, fsyncDebounceMs = 0L)
+        val recovered4 = j4.openAndRecover()
+        j4.closeBlocking(compactBeforeClose = false)
+        assertEquals(listOf(newerStroke.id), recovered4.strokes.map { it.id })
+        assertEquals(listOf(fillObj), recovered4.objects)
     }
 }
 

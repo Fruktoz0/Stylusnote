@@ -1647,6 +1647,8 @@ fun PageObjectsOverlayLayer(
 
                     is PageObject.InkCalloutObject -> Unit
 
+                    is PageObject.FillRegionObject -> Unit
+
                     is PageObject.TocCardObject -> TocCardOverlayNode(
                         tocCard = obj,
                         isSelected = isSelected,

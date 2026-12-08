@@ -204,7 +204,8 @@ private enum class ActiveGestureMode {
     ERASER,
     LASSO,
     CLOZE_TAPE,
-    CODE_BLOCK_PLACE
+    CODE_BLOCK_PLACE,
+    FILL_BUCKET
 }
 
 /**
@@ -422,6 +423,7 @@ fun StylusDrawingSurface(
     onClozeTapeCreatedInPage: ((pageId: String?, bounds: DocRect, colorArgb: Int, pattern: ClozeTapePattern) -> Unit)? = null,
     onToggleRevealClozeTapeAtPoint: ((pageId: String?, localDocPt: DocPoint) -> Boolean)? = null,
     onCodeBlockZonePlacedInPage: ((pageId: String?, bounds: DocRect) -> Unit)? = null,
+    onFillRegionTapInPage: ((pageId: String?, localDocPt: DocPoint, canonicalColorArgb: Int, opacity: Float) -> Unit)? = null,
     onStylusHoverTopLeftZoneChanged: (Boolean) -> Unit = {},
     onCursorScreenPositionChanged: (Offset) -> Unit = {},
     onConvertLassoToLatexInPage: ((pageId: String?, selectedIds: Set<String>, onDone: (clearSelection: Boolean) -> Unit) -> Unit)? = null,
@@ -640,6 +642,18 @@ fun StylusDrawingSurface(
             )
             for (i in 0 until visibleObjects.size) {
                 when (val raw = visibleObjects[i]) {
+                    is PageObject.FillRegionObject -> {
+                        val effective = if (lassoAffine != null && raw.id in lassoObjectIds) {
+                            raw.transform(lassoAffine) as? PageObject.FillRegionObject ?: raw
+                        } else {
+                            raw
+                        }
+                        FillRegionCanvasRenderer.drawFillRegion(
+                            canvas = this,
+                            obj = effective,
+                            isOledMode = isOledMode
+                        )
+                    }
                     is PageObject.CodeBlockObject -> {
                         val afterLive = if (livePreview != null && livePreview.objectId == raw.id) {
                             livePreview.previewObject as? PageObject.CodeBlockObject ?: raw
@@ -798,6 +812,8 @@ fun StylusDrawingSurface(
                 onToggleRevealClozeTapeAtPoint
             var onCodeBlockZonePlacedInPageCallback: ((String?, DocRect) -> Unit)? =
                 onCodeBlockZonePlacedInPage
+            var onFillRegionTapInPageCallback: ((String?, DocPoint, Int, Float) -> Unit)? =
+                onFillRegionTapInPage
             var onStylusHoverTopLeftZoneChangedCallback: (Boolean) -> Unit =
                 onStylusHoverTopLeftZoneChanged
             var onCursorScreenPositionChangedCallback: (Offset) -> Unit =
@@ -852,6 +868,7 @@ fun StylusDrawingSurface(
         onClozeTapeCreatedInPageCallback = onClozeTapeCreatedInPage
         onToggleRevealClozeTapeAtPointCallback = onToggleRevealClozeTapeAtPoint
         onCodeBlockZonePlacedInPageCallback = onCodeBlockZonePlacedInPage
+        onFillRegionTapInPageCallback = onFillRegionTapInPage
         onStylusHoverTopLeftZoneChangedCallback = onStylusHoverTopLeftZoneChanged
         onCursorScreenPositionChangedCallback = onCursorScreenPositionChanged
         onStrokeCommittedInPageCallback = onStrokeCommittedInPage
@@ -996,6 +1013,12 @@ fun StylusDrawingSurface(
         if (!routerConfigHolder.latestCellAutoFitEnabled || holder == null) {
             cellFitHandler.removeCallbacks(cellFitDebounceRunnable)
             activeCellFitSessionRef = null
+            return
+        }
+        val layout = routerConfigHolder.latestMultiPageLayout
+        val slot = if (pageId != null && layout != null) layout.slotForPageId(pageId) else null
+        val hasPdf = !(slot?.pdfAssetId ?: routerConfigHolder.latestSinglePagePdfAssetId).isNullOrBlank()
+        if (activeCellFitSessionRef == null && !hasPdf && !holder.hasTableObjects()) {
             return
         }
         val inkEntries = entries.filter { !it.isHighlighter }
@@ -1647,6 +1670,8 @@ fun StylusDrawingSurface(
         holder: CanvasStateHolder?,
         strokeStore: DryStrokeStore,
         rasterCache: DryInkRasterCache,
+        oledCache: OledStrokeRenderCache = oledStrokeCache,
+        isOledMode: Boolean = routerConfigHolder.latestIsOledMode,
         commitSink: JournalCommitSink,
         targetPageId: String? = null
     ): Boolean {
@@ -1688,7 +1713,16 @@ fun StylusDrawingSurface(
                 attachedObjectId = attachedObjectId
             )
             committed.add(entry)
-            rasterCache.invalidateDocRect(docBounds)
+            if (meta.isHighlighter) {
+                rasterCache.invalidateDocRect(docBounds)
+            } else {
+                rasterCache.stampAppendedStroke(
+                    entry = entry,
+                    currentScale = transformMatrix.scale,
+                    isOledMode = isOledMode,
+                    renderStroke = oledCache.adaptStroke(entry, isOledMode)
+                )
+            }
             if (meta.holdToSnapEnabled && holder != null) {
                 snapCandidates.add(entry to meta)
             }
@@ -1701,6 +1735,9 @@ fun StylusDrawingSurface(
 
         // Hold-to-Snap runs after freehand commit so first Undo cleanly restores the freehand stroke.
         for ((freehandEntry, meta) in snapCandidates) {
+            if (freehandEntry.stroke.inputs.getDurationMillis() < ShapeRecognizer.MIN_HOLD_DURATION_MS) {
+                continue
+            }
             val samples = CanvasStateHolder.extractStylusPoints(freehandEntry.stroke)
             val snapResult = ShapeRecognizer.recognize(
                 samples = samples,
@@ -1743,6 +1780,7 @@ fun StylusDrawingSurface(
             holdToSnapEnabled = false,
             targetPageId = targetPageId
         )
+        val isOled = routerConfigHolder.latestIsOledMode
         val session = routerConfigHolder.latestMultiPageSession
         if (session != null) {
             val pageId = targetPageId ?: return
@@ -1753,10 +1791,11 @@ fun StylusDrawingSurface(
                 holder = runtime.canvasStateHolder,
                 strokeStore = runtime.canvasStateHolder,
                 rasterCache = runtime.dryInkRasterCache,
+                oledCache = runtime.oledStrokeCache,
+                isOledMode = isOled,
                 commitSink = runtime.strokeJournal,
                 targetPageId = pageId
             )
-            dryDrawTick.longValue++
             dryCanvasViewRef?.invalidate()
             routerConfigHolder.onPageMutatedCallback(pageId)
             if (hasInk) {
@@ -1769,10 +1808,11 @@ fun StylusDrawingSurface(
                 holder = dryStrokeStore as? CanvasStateHolder,
                 strokeStore = dryStrokeStore,
                 rasterCache = dryInkRasterCache,
+                oledCache = oledStrokeCache,
+                isOledMode = isOled,
                 commitSink = journalCommitSink,
                 targetPageId = resolvedPageId
             )
-            dryDrawTick.longValue++
             dryCanvasViewRef?.invalidate()
             routerConfigHolder.onMutatedCallback()
             if (hasInk) {
@@ -1797,9 +1837,35 @@ fun StylusDrawingSurface(
             private var activeRulerTiltRadians: Float = 0f
             private var activeRulerOrientationRadians: Float = 0f
             private var activeRulerStartTimeMs: Long = 0L
+            private var fillTapStartWs: DocPoint? = null
             private val screenToDocMatrix = Matrix()
             private val docToScreenMatrix = Matrix()
             private val identityMatrix = Matrix()
+
+            private fun dispatchFillRegionTap(wsPt: DocPoint) {
+                val cb = routerConfigHolder.onFillRegionTapInPageCallback ?: return
+                val session = routerConfigHolder.latestMultiPageSession
+                val layout = routerConfigHolder.latestMultiPageLayout
+                val resolvedPageId: String?
+                val localPt: DocPoint
+                if (session != null && layout != null) {
+                    val slot = layout.findSlotAtWorkspacePoint(wsPt.xPt, wsPt.yPt) ?: return
+                    val runtime = session.getReadyRuntime(slot.pageId)
+                    if (runtime == null || runtime.isReadOnly) return
+                    resolvedPageId = slot.pageId
+                    localPt = slot.workspaceToLocalPoint(wsPt.xPt, wsPt.yPt)
+                } else {
+                    resolvedPageId = routerConfigHolder.latestInitialPageId
+                    localPt = wsPt
+                }
+                val cfg = routerConfigHolder.config
+                val canonicalColor = (0xFF shl 24) or (cfg.colorArgb and 0x00FFFFFF)
+                val fillOpacity = cfg.opacity.coerceIn(
+                    BrushConfig.MIN_FILL_OPACITY,
+                    BrushConfig.MAX_FILL_OPACITY
+                )
+                cb(resolvedPageId, localPt, canonicalColor, fillOpacity)
+            }
 
             private fun resolveToolForGesture(isHardwareEraser: Boolean): BrushToolType {
                 val configured = routerConfigHolder.config.toolType
@@ -1814,6 +1880,7 @@ fun StylusDrawingSurface(
                 tool.isEraser -> ActiveGestureMode.ERASER
                 !isHardwareEraser && routerConfigHolder.latestIsCodeBlockPlaceMode -> ActiveGestureMode.CODE_BLOCK_PLACE
                 tool == BrushToolType.CLOZE_TAPE -> ActiveGestureMode.CLOZE_TAPE
+                tool == BrushToolType.FILL_BUCKET -> ActiveGestureMode.FILL_BUCKET
                 tool == BrushToolType.LASSO -> ActiveGestureMode.LASSO
                 else -> ActiveGestureMode.DRAW_INK
             }
@@ -1960,6 +2027,9 @@ fun StylusDrawingSurface(
                             }
                         }
                     }
+                    ActiveGestureMode.FILL_BUCKET -> {
+                        fillTapStartWs = extractRawDocPoints(event, pointerId).firstOrNull()
+                    }
                 }
             }
 
@@ -2000,6 +2070,7 @@ fun StylusDrawingSurface(
                     ActiveGestureMode.RULER_LINE -> {
                         updateZoneDrag(extractRawDocPoints(realEvent, pointerId))
                     }
+                    ActiveGestureMode.FILL_BUCKET -> Unit
                 }
             }
 
@@ -2043,6 +2114,15 @@ fun StylusDrawingSurface(
                     }
                     ActiveGestureMode.RULER_LINE -> {
                         cancelZoneDrag()
+                    }
+                    ActiveGestureMode.FILL_BUCKET -> {
+                        val pts = extractRawDocPoints(event, pointerId)
+                        val start = fillTapStartWs ?: pts.firstOrNull()
+                        val end = pts.lastOrNull() ?: start
+                        fillTapStartWs = null
+                        if (start != null && end != null && hypot(end.xPt - start.xPt, end.yPt - start.yPt) < 28f) {
+                            dispatchFillRegionTap(end)
+                        }
                     }
                 }
             }
@@ -2154,6 +2234,9 @@ fun StylusDrawingSurface(
                     ActiveGestureMode.CODE_BLOCK_PLACE -> {
                         beginZoneDrag(activeMode, DocPoint(firstSample.xPt, firstSample.yPt))
                     }
+                    ActiveGestureMode.FILL_BUCKET -> {
+                        fillTapStartWs = DocPoint(firstSample.xPt, firstSample.yPt)
+                    }
                 }
             }
 
@@ -2261,6 +2344,7 @@ fun StylusDrawingSurface(
                     ActiveGestureMode.CODE_BLOCK_PLACE -> {
                         updateZoneDrag(realSamples.map { DocPoint(it.xPt, it.yPt) })
                     }
+                    ActiveGestureMode.FILL_BUCKET -> Unit
                 }
             }
 
@@ -2407,6 +2491,15 @@ fun StylusDrawingSurface(
                         finishZoneDrag(activeMode, finalSamples.map { DocPoint(it.xPt, it.yPt) })
                         lastBatchSample = null
                     }
+                    ActiveGestureMode.FILL_BUCKET -> {
+                        val start = fillTapStartWs ?: finalSamples.firstOrNull()?.let { DocPoint(it.xPt, it.yPt) }
+                        val end = finalSamples.lastOrNull()?.let { DocPoint(it.xPt, it.yPt) } ?: start
+                        fillTapStartWs = null
+                        lastBatchSample = null
+                        if (start != null && end != null && hypot(end.xPt - start.xPt, end.yPt - start.yPt) < 28f) {
+                            dispatchFillRegionTap(end)
+                        }
+                    }
                 }
             }
 
@@ -2429,6 +2522,9 @@ fun StylusDrawingSurface(
                     ActiveGestureMode.CLOZE_TAPE,
                     ActiveGestureMode.CODE_BLOCK_PLACE,
                     ActiveGestureMode.RULER_LINE -> cancelZoneDrag()
+                    ActiveGestureMode.FILL_BUCKET -> {
+                        fillTapStartWs = null
+                    }
                 }
                 activeStrokeId = null
                 lastBatchSample = null
@@ -2586,6 +2682,38 @@ fun StylusDrawingSurface(
                     viewportHeightPx = size.height.toFloat(),
                     paddingPx = initialPagePaddingPx
                 )
+            }
+            if (initPaperConfig.canvasMode == CanvasMode.INFINITE_CANVAS) {
+                val singleHolder = dryStrokeStore as? CanvasStateHolder
+                val hasStrokes = dryStrokeStore.spatialIndex.size > 0
+                val allObjs = singleHolder?.allPageObjects().orEmpty()
+                if (hasStrokes || allObjs.any { it !is PageObject.PdfPageRefObject }) {
+                    val vis = transformMatrix.screenRectToDocRect(0f, 0f, size.width.toFloat(), size.height.toFloat())
+                    val visibleEmpty = dryStrokeStore.spatialIndex.queryRect(vis).isEmpty() &&
+                        allObjs.none { it !is PageObject.PdfPageRefObject && SpatialIndex.rectsOverlap(it.bounds, vis) }
+                    if (visibleEmpty) {
+                        var minL = Float.POSITIVE_INFINITY
+                        var minT = Float.POSITIVE_INFINITY
+                        for (entry in dryStrokeStore.spatialIndex.queryRect(DocRect(-1_000_000f, -1_000_000f, 1_000_000f, 1_000_000f))) {
+                            minL = min(minL, entry.bounds.leftPt)
+                            minT = min(minT, entry.bounds.topPt)
+                        }
+                        for (obj in allObjs) {
+                            if (obj !is PageObject.PdfPageRefObject) {
+                                minL = min(minL, obj.bounds.leftPt)
+                                minT = min(minT, obj.bounds.topPt)
+                            }
+                        }
+                        if (minL.isFinite() && minT.isFinite()) {
+                            val s = transformMatrix.scale
+                            transformMatrix.setTransform(
+                                scale = s,
+                                panXPx = 32f - (minL - 24f) * s,
+                                panYPx = 32f - (minT - 24f) * s
+                            )
+                        }
+                    }
+                }
             }
             dryInkRasterCache.syncInitialScale(transformMatrix.scale)
             hasInitializedViewport = true
@@ -2772,6 +2900,8 @@ fun StylusDrawingSurface(
         holder: CanvasStateHolder?,
         strokeStore: DryStrokeStore,
         rasterCache: DryInkRasterCache,
+        oledCache: OledStrokeRenderCache,
+        isOledMode: Boolean,
         commitSink: JournalCommitSink,
         targetPageId: String? = null
     ): Boolean {
@@ -2789,6 +2919,8 @@ fun StylusDrawingSurface(
             holder = holder,
             strokeStore = strokeStore,
             rasterCache = rasterCache,
+            oledCache = oledCache,
+            isOledMode = isOledMode,
             commitSink = commitSink,
             targetPageId = targetPageId
         )
@@ -2799,6 +2931,7 @@ fun StylusDrawingSurface(
             override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
                 if (strokes.isEmpty()) return
 
+                val isOled = routerConfigHolder.latestIsOledMode
                 val session = routerConfigHolder.latestMultiPageSession
                 if (session != null) {
                     val entriesByPage = LinkedHashMap<String, MutableList<Pair<InProgressStrokeId, Stroke>>>()
@@ -2825,6 +2958,8 @@ fun StylusDrawingSurface(
                             holder = runtime.canvasStateHolder,
                             strokeStore = runtime.canvasStateHolder,
                             rasterCache = runtime.dryInkRasterCache,
+                            oledCache = runtime.oledStrokeCache,
+                            isOledMode = isOled,
                             commitSink = runtime.strokeJournal,
                             targetPageId = pageId
                         )
@@ -2832,7 +2967,7 @@ fun StylusDrawingSurface(
                         if (hasInk) inkCommittedPages.add(pageId)
                     }
                     pendingWetIdsToRemove.addAll(strokes.keys)
-                    dryDrawTick.longValue++
+                    dryCanvasViewRef?.invalidate()
                     for (pageId in mutatedPages) {
                         routerConfigHolder.onPageMutatedCallback(pageId)
                     }
@@ -2847,11 +2982,13 @@ fun StylusDrawingSurface(
                     holder = dryStrokeStore as? CanvasStateHolder,
                     strokeStore = dryStrokeStore,
                     rasterCache = dryInkRasterCache,
+                    oledCache = oledStrokeCache,
+                    isOledMode = isOled,
                     commitSink = journalCommitSink,
                     targetPageId = routerConfigHolder.latestInitialPageId
                 )
                 pendingWetIdsToRemove.addAll(strokes.keys)
-                dryDrawTick.longValue++
+                dryCanvasViewRef?.invalidate()
                 routerConfigHolder.onMutatedCallback()
                 if (hasInk) {
                     routerConfigHolder.onStrokeCommittedInPageCallback(routerConfigHolder.latestInitialPageId)
@@ -3121,6 +3258,19 @@ fun StylusDrawingSurface(
                                     val top = (localPt.yPt - h * 0.5f).coerceAtLeast(16f)
                                     val bounds = DocRect(left, top, left + w, top + h)
                                     routerConfigHolder.onCodeBlockZonePlacedInPageCallback?.invoke(tapPageId, bounds)
+                                } else if (routerConfigHolder.config.toolType == BrushToolType.FILL_BUCKET) {
+                                    val cfg = routerConfigHolder.config
+                                    val canonicalColor = (0xFF shl 24) or (cfg.colorArgb and 0x00FFFFFF)
+                                    val fillOpacity = cfg.opacity.coerceIn(
+                                        BrushConfig.MIN_FILL_OPACITY,
+                                        BrushConfig.MAX_FILL_OPACITY
+                                    )
+                                    routerConfigHolder.onFillRegionTapInPageCallback?.invoke(
+                                        tapPageId,
+                                        localPt,
+                                        canonicalColor,
+                                        fillOpacity
+                                    )
                                 } else {
                                     routerConfigHolder.onToggleRevealClozeTapeAtPointCallback
                                         ?.invoke(tapPageId, localPt)

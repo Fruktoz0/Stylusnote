@@ -1,5 +1,7 @@
 package hu.bdev.stylusnote.ui.theme
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
@@ -725,4 +727,87 @@ object StylusIcons {
     val TableGrid: ImageVector by lazy { buildTableGrid(dark = false) }
     private val TableGridDark: ImageVector by lazy { buildTableGrid(dark = true) }
     fun tableGrid(darkTheme: Boolean): ImageVector = if (darkTheme) TableGridDark else TableGrid
+
+    private fun buildFillBucket(dark: Boolean): ImageVector {
+        val outlineColor = SolidColor(if (dark) Color(0xFFE2E8F0) else Color(0xFF1E293B))
+        val bucketBodyBrush = Brush.linearGradient(
+            colors = listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8)),
+            start = Offset(3f, 4f),
+            end = Offset(16f, 17f)
+        )
+        val rimBrush = SolidColor(if (dark) Color(0xFF38BDF8) else Color(0xFF0284C7))
+        val splashDropBrush = Brush.linearGradient(
+            colors = listOf(Color(0xFF38BDF8), Color(0xFF6366F1), Color(0xFFEC4899)),
+            start = Offset(15f, 11f),
+            end = Offset(21f, 21f)
+        )
+        return ImageVector.Builder(
+            name = if (dark) "FillBucketDark" else "FillBucket",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            // Paint handle arc
+            path(
+                fill = null,
+                stroke = outlineColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(8.5f, 6.2f)
+                curveTo(8.5f, 3.6f, 12.2f, 2.8f, 13.8f, 4.9f)
+            }
+            // Tilted bucket body
+            path(
+                fill = bucketBodyBrush,
+                stroke = outlineColor,
+                strokeLineWidth = 1.55f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4.0f, 11.4f)
+                lineTo(10.6f, 4.8f)
+                lineTo(17.5f, 11.7f)
+                lineTo(10.9f, 18.3f)
+                curveTo(10.0f, 19.2f, 8.6f, 19.2f, 7.7f, 18.3f)
+                lineTo(4.0f, 14.6f)
+                curveTo(3.1f, 13.7f, 3.1f, 12.3f, 4.0f, 11.4f)
+                close()
+            }
+            // Vibrant paint pool inside tilted mouth
+            path(
+                fill = rimBrush,
+                stroke = null
+            ) {
+                moveTo(10.2f, 6.2f)
+                lineTo(16.2f, 12.2f)
+                lineTo(14.5f, 13.9f)
+                lineTo(8.5f, 7.9f)
+                close()
+            }
+            // Colorful paint droplet pouring from lip
+            path(
+                fill = splashDropBrush,
+                stroke = outlineColor,
+                strokeLineWidth = 1.35f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(18.5f, 13.2f)
+                curveTo(19.9f, 15.2f, 20.8f, 16.5f, 20.8f, 18.0f)
+                curveTo(20.8f, 19.4f, 19.7f, 20.5f, 18.5f, 20.5f)
+                curveTo(17.3f, 20.5f, 16.2f, 19.4f, 16.2f, 18.0f)
+                curveTo(16.2f, 16.5f, 17.1f, 15.2f, 18.5f, 13.2f)
+                close()
+            }
+        }.build()
+    }
+
+    /**
+     * Multi-tone tilted paint bucket + colorful droplet icon for smart region coloring (`FILL_BUCKET`).
+     */
+    val FillBucket: ImageVector by lazy { buildFillBucket(dark = false) }
+    private val FillBucketDark: ImageVector by lazy { buildFillBucket(dark = true) }
+    fun fillBucket(darkTheme: Boolean): ImageVector = if (darkTheme) FillBucketDark else FillBucket
 }

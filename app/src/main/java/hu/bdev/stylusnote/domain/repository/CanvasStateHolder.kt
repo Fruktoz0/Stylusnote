@@ -561,6 +561,18 @@ class CanvasStateHolder(
         objectsById.values.any { ObjectAttachmentGeometry.isUnderInkRenderedObject(it) }
     }
 
+    fun hasTableObjects(): Boolean = synchronized(stateLock) {
+        if (objectsById.isEmpty()) return false
+        objectsById.values.any { it is PageObject.TableObject }
+    }
+
+    fun hasPeekableObjects(): Boolean = synchronized(stateLock) {
+        if (objectsById.isEmpty()) return false
+        objectsById.values.any {
+            it is PageObject.ClozeTapeObject || it is PageObject.ImageObject
+        }
+    }
+
     fun strokeIdsAttachedToObject(objectId: String): Set<String> = synchronized(stateLock) {
         strokesById.values
             .filter { it.attachedObjectId == objectId }

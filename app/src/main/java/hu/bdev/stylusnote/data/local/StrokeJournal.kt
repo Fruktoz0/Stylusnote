@@ -79,11 +79,15 @@ class StrokeJournal(
     val snapshotTempFile: File get() = File(pageDirectory, SNAPSHOT_TEMP_FILE_NAME)
     val journalFile: File get() = File(pageDirectory, JOURNAL_FILE_NAME)
 
-    private val ioMutex = Mutex()
+    private val ioMutex = directoryMutexFor(pageDirectory)
     private val scope = CoroutineScope(SupervisorJob() + writerDispatcher)
     private val pendingJobsLock = Any()
     private val pendingMutationJobs = LinkedHashSet<Job>()
     private var pendingFsyncJob: Job? = null
+    @Volatile
+    private var hasRecoveredFromDisk: Boolean = false
+    @Volatile
+    private var openedGeneration: Long = 0L
 
     private val liveStrokes = LinkedHashMap<String, PersistedStrokeRecord>()
     private val liveObjects = LinkedHashMap<String, PageObject>()
@@ -128,6 +132,8 @@ class StrokeJournal(
             journalUnsynced = false
             isReadOnly = false
             sourceFormatVersion = PageFileFormat.CURRENT_FORMAT_VERSION
+            hasRecoveredFromDisk = true
+            openedGeneration = directoryGenerationCounter(pageDirectory).incrementAndGet()
 
             pageDirectory.mkdirs()
 
@@ -280,19 +286,21 @@ class StrokeJournal(
 
     /**
      * [JournalCommitSink] entrypoint invoked directly by `StylusDrawingSurface` when wet ink strokes
-     * complete `wet -> dry` handoff on `ACTION_UP`.
+     * complete `wet -> dry` handoff on `ACTION_UP`. Captures immutable references on the caller
+     * thread and runs point extraction + JNI protobuf/gzip serialization on [writerDispatcher].
      */
     override fun onStrokesCommitted(strokes: List<IndexedDryStroke>) {
         if (strokes.isEmpty()) return
         val activeBrush = activeBrushConfigProvider()
-        val persisted = strokes.map { entry ->
-            StrokeBinarySerializer.fromIndexedDryStroke(
-                entry = entry,
-                brushConfig = activeBrush,
-                shapeMeta = shapeMetaProvider(entry.id)
-            )
-        }
+        val entriesWithMeta = strokes.map { entry -> entry to shapeMetaProvider(entry.id) }
         launchTrackedMutation {
+            val persisted = entriesWithMeta.map { (entry, shapeMeta) ->
+                StrokeBinarySerializer.fromIndexedDryStroke(
+                    entry = entry,
+                    brushConfig = activeBrush,
+                    shapeMeta = shapeMeta
+                )
+            }
             appendAddStrokes(persisted)
         }
     }
@@ -587,7 +595,9 @@ class StrokeJournal(
                 pendingFsyncJob?.cancel()
                 pendingFsyncJob = null
                 if (!isReadOnly) {
-                    if (compactBeforeClose && journalRecordCount > 0) {
+                    val isCurrentOwner = hasRecoveredFromDisk &&
+                        openedGeneration == directoryGenerationCounter(pageDirectory).get()
+                    if (compactBeforeClose && journalRecordCount > 0 && isCurrentOwner) {
                         compactLocked()
                     } else if (journalUnsynced) {
                         journalChannel?.force(false)
@@ -631,9 +641,20 @@ class StrokeJournal(
             journalRecordCount += frames.size
             journalUnsynced = true
 
+            if (!hasRecoveredFromDisk &&
+                !snapshotFile.exists() &&
+                (!journalFile.exists() || journalFile.length() <= 32L)
+            ) {
+                hasRecoveredFromDisk = true
+                openedGeneration = directoryGenerationCounter(pageDirectory).incrementAndGet()
+            }
             val currentFileBytes = channel.size()
-            if (journalRecordCount >= compactionThresholdRecords ||
-                currentFileBytes >= compactionThresholdBytes
+            val canAutoCompact = hasRecoveredFromDisk &&
+                openedGeneration == directoryGenerationCounter(pageDirectory).get()
+            if (canAutoCompact && (
+                journalRecordCount >= compactionThresholdRecords ||
+                    currentFileBytes >= compactionThresholdBytes
+                )
             ) {
                 compactLocked()
             } else {
@@ -846,6 +867,34 @@ class StrokeJournal(
         }
     }
 
+    /**
+     * Atomically replaces the journaled snapshot for this page with [strokes] and [objects]
+     * (used when reflowing an Infinite Canvas note onto fixed sheets without losing content).
+     */
+    suspend fun replaceSnapshotContent(
+        strokes: List<PersistedStrokeRecord>,
+        objects: List<PageObject>
+    ) = withContext(writerDispatcher) {
+        ioMutex.withLock {
+            if (isReadOnly) {
+                throw ReadOnlyPageFormatException(sourceFormatVersion)
+            }
+            liveStrokes.clear()
+            for (rec in strokes) {
+                liveStrokes[rec.id] = rec
+            }
+            liveObjects.clear()
+            for (obj in objects) {
+                liveObjects[obj.id] = obj
+            }
+            hasRecoveredFromDisk = true
+            openedGeneration = directoryGenerationCounter(pageDirectory).incrementAndGet()
+            compactLocked()
+            hasLocalMutationsSinceOpen = true
+        }
+        onMutationCommitted()
+    }
+
     companion object {
         const val SNAPSHOT_FILE_NAME: String = "page.snote"
         const val SNAPSHOT_TEMP_FILE_NAME: String = "page.snote.tmp"
@@ -856,6 +905,22 @@ class StrokeJournal(
         const val DEFAULT_FSYNC_INTERVAL_MS: Long = 900L
         const val MAX_FSYNC_INTERVAL_MS: Long = 1_000L
         private const val MAX_REMOVED_STROKE_CACHE: Int = 1_024
+
+        private val directoryMutexes =
+            java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+        private val directoryGenerations =
+            java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+
+        private fun directoryKey(dir: File): String =
+            runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+
+        internal fun directoryMutexFor(dir: File): kotlinx.coroutines.sync.Mutex =
+            directoryMutexes.computeIfAbsent(directoryKey(dir)) { kotlinx.coroutines.sync.Mutex() }
+
+        private fun directoryGenerationCounter(dir: File): java.util.concurrent.atomic.AtomicLong =
+            directoryGenerations.computeIfAbsent(directoryKey(dir)) {
+                java.util.concurrent.atomic.AtomicLong(0L)
+            }
 
         /**
          * Scans all `pages/<pageId>/` subdirectories on application startup (Section 9.3),

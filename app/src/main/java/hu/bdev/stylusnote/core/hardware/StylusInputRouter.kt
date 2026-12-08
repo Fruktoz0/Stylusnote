@@ -831,7 +831,8 @@ class StylusInputRouter<TEvent>(
 
                 // Predicted points MUST bypass OneEuroFilter to avoid phase-lag overshoot hooks,
                 // and must be skipped when snapping along the magnetic ruler edge to prevent
-                // duplicate or non-monotonic prediction inputs.
+                // duplicate or non-monotonic prediction inputs. Anchor prediction displacement to
+                // the filtered tip so stabilized strokes never show a spatial jump to the predicted head.
                 val rawPredicted = if (!activeStrokeSnappedToRuler && predictedEvent != null) {
                     predictorBridge?.extractPredictedSamples(predictedEvent, activePointer.pointerId)
                         ?: emptyList()
@@ -841,21 +842,29 @@ class StylusInputRouter<TEvent>(
                 val predictedSamples = if (rawPredicted.isEmpty()) {
                     emptyList()
                 } else {
+                    val rawCurrentDoc = transformMatrix.screenToDoc(activePointer.xPx, activePointer.yPx)
+                    val filteredTip = realSamples.last()
+                    val lagOffsetX = filteredTip.xPt - rawCurrentDoc.xPt
+                    val lagOffsetY = filteredTip.yPt - rawCurrentDoc.yPt
                     ArrayList<StylusPointSample>(rawPredicted.size).apply {
                         for (i in 0 until rawPredicted.size) {
                             val p = rawPredicted[i]
                             if (p.eventTimeMs <= frame.eventTimeMs) continue
+                            val sample = toFilteredDocSample(
+                                xPx = p.xPx,
+                                yPx = p.yPx,
+                                eventTimeMs = p.eventTimeMs,
+                                eventTimeNanos = p.eventTimeNanos,
+                                rawPressure = p.pressure,
+                                tiltRadians = p.tiltRadians,
+                                orientationRadians = p.orientationRadians,
+                                isEraser = isEraser,
+                                applyFilter = false
+                            )
                             add(
-                                toFilteredDocSample(
-                                    xPx = p.xPx,
-                                    yPx = p.yPx,
-                                    eventTimeMs = p.eventTimeMs,
-                                    eventTimeNanos = p.eventTimeNanos,
-                                    rawPressure = p.pressure,
-                                    tiltRadians = p.tiltRadians,
-                                    orientationRadians = p.orientationRadians,
-                                    isEraser = isEraser,
-                                    applyFilter = false
+                                sample.copy(
+                                    xPt = sample.xPt + lagOffsetX,
+                                    yPt = sample.yPt + lagOffsetY
                                 )
                             )
                         }

@@ -207,6 +207,13 @@ class ToolDockPreferencesStore(private val context: Context) {
                 opacity = 1.0f,
                 stabilizationPercent = 0f
             )
+            BrushToolType.FILL_BUCKET -> BrushConfig(
+                toolType = BrushToolType.FILL_BUCKET,
+                sizePt = 2.0f,
+                colorArgb = BrushConfig.DEFAULT_FILL_COLOR_ARGB,
+                opacity = BrushConfig.DEFAULT_FILL_OPACITY,
+                stabilizationPercent = 0f
+            )
             BrushToolType.PRECISION_ERASER -> BrushConfig(
                 toolType = BrushToolType.PRECISION_ERASER,
                 eraserRadiusDp = 18f
@@ -226,6 +233,7 @@ class ToolDockPreferencesStore(private val context: Context) {
         fun defaultPerToolConfigsMap(): Map<BrushToolType, BrushConfig> = linkedMapOf(
             BrushToolType.FOUNTAIN_PEN to defaultToolConfig(BrushToolType.FOUNTAIN_PEN),
             BrushToolType.HIGHLIGHTER to defaultToolConfig(BrushToolType.HIGHLIGHTER),
+            BrushToolType.FILL_BUCKET to defaultToolConfig(BrushToolType.FILL_BUCKET),
             BrushToolType.CLOZE_TAPE to defaultToolConfig(BrushToolType.CLOZE_TAPE),
             BrushToolType.PRECISION_ERASER to defaultToolConfig(BrushToolType.PRECISION_ERASER),
             BrushToolType.VECTOR_ERASER to defaultToolConfig(BrushToolType.VECTOR_ERASER),

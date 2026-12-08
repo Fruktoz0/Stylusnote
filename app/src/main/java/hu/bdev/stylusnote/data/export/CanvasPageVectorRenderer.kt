@@ -352,6 +352,14 @@ object CanvasPageVectorRenderer {
             is PageObject.TocCardObject -> {
                 drawTocCardBox(canvas, obj, isOledMode)
             }
+
+            is PageObject.FillRegionObject -> {
+                hu.bdev.stylusnote.ui.canvas.FillRegionCanvasRenderer.drawFillRegion(
+                    canvas = canvas,
+                    obj = obj,
+                    isOledMode = isOledMode
+                )
+            }
         }
     }
 
