@@ -1005,11 +1005,15 @@ fun InfiniteCanvasMinimapDrawerOverlay(
             null
         }
     }
-    val worldBounds = remember(allStrokes, allObjects, currentViewportDocRect) {
+    // World bounds are frozen to content + the viewport captured when the drawer opened.
+    // Including the *live* viewport made the map rescale on every pan, so the frame appeared
+    // stuck in place and the drag gesture restarted (pointerInput was keyed on worldBounds).
+    val openingViewportDocRect = remember { currentViewportDocRect }
+    val worldBounds = remember(allStrokes, allObjects) {
         InfiniteCanvasMinimapGeometry.computeWorldBounds(
             strokeBounds = allStrokes.map { it.bounds },
             objectBounds = allObjects.map { it.bounds },
-            viewportDocRect = currentViewportDocRect
+            viewportDocRect = openingViewportDocRect
         )
     }
 
@@ -1273,10 +1277,16 @@ fun InfiniteCanvasMinimapDrawerOverlay(
 
                             // Live camera viewport frame
                             if (currentViewportDocRect != null) {
+                                // Clamp to the map so the frame stays visible even when the camera
+                                // wanders past the frozen world bounds.
+                                val rawW = (currentViewportDocRect.widthPt * mapping.scale).coerceAtLeast(10f)
+                                val rawH = (currentViewportDocRect.heightPt * mapping.scale).coerceAtLeast(10f)
+                                val vw = rawW.coerceAtMost(size.width)
+                                val vh = rawH.coerceAtMost(size.height)
                                 val vx = toPxX(currentViewportDocRect.leftPt)
+                                    .coerceIn(0f, (size.width - vw).coerceAtLeast(0f))
                                 val vy = toPxY(currentViewportDocRect.topPt)
-                                val vw = (currentViewportDocRect.widthPt * mapping.scale).coerceAtLeast(10f)
-                                val vh = (currentViewportDocRect.heightPt * mapping.scale).coerceAtLeast(10f)
+                                    .coerceIn(0f, (size.height - vh).coerceAtLeast(0f))
                                 drawRect(
                                     color = primaryColor.copy(alpha = 0.14f),
                                     topLeft = Offset(vx, vy),

@@ -165,6 +165,12 @@ fun FloatingToolDock(
         fullWidthRawY.roundToInt()
     }
 
+    // When the full-width dock is snapped directly under the top toolbar, the toolbar's own
+    // bottom border already separates them; drawing the dock border too yields a doubled line.
+    val isAttachedUnderTopToolbar = isFullWidthHorizontal &&
+        avoidTopLeftRectPx.height > 0f &&
+        resolvedFullWidthY <= avoidTopLeftRectPx.bottom.roundToInt() + 1
+
     val dragHandleModifier = Modifier.pointerInput(
         viewportSize,
         dockSizePx,
@@ -242,13 +248,17 @@ fun FloatingToolDock(
                 .testTag("floating_tool_dock_surface"),
             shape = RectangleShape,
             tonalElevation = 5.dp,
-            shadowElevation = if (isDragging) 14.dp else 6.dp,
+            shadowElevation = when {
+                isDragging -> 14.dp
+                isAttachedUnderTopToolbar -> 3.dp
+                else -> 6.dp
+            },
             color = if (isDarkTheme) {
                 surfacePalette.groupedCardBackground.copy(alpha = 0.97f)
             } else {
                 MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
             },
-            border = BorderStroke(
+            border = if (isAttachedUnderTopToolbar && !isDragging) null else BorderStroke(
                 width = 1.dp,
                 color = if (isDarkTheme) {
                     MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)

@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -291,6 +292,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -3300,7 +3304,11 @@ private fun NotebookPagePane(
     var topToolbarInteractionTick by remember(target.notebookId) { mutableLongStateOf(0L) }
     var isStylusHoveringTopLeft by remember(sessionKey) { mutableStateOf(false) }
     var activeLiveMathBanner by remember(sessionKey) { mutableStateOf<LiveMathOverlayState?>(null) }
-    var mathEvalTick by remember(sessionKey) { mutableLongStateOf(0L) }
+    // Non-State request channel: bumping a State tick on every stroke commit recomposed the whole
+    // notebook pane per stroke (visible as handwriting lag). A flow emission does not recompose.
+    val mathEvalRequests = remember(sessionKey) {
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
     var pendingMathEvalPageId by remember(sessionKey) { mutableStateOf<String?>(null) }
 
     var notebookTitle by remember(sessionKey) { mutableStateOf("Jegyzetfüzet") }
@@ -3644,19 +3652,46 @@ private fun NotebookPagePane(
             )
         }
 
-    LaunchedEffect(mathEvalTick) {
-        if (mathEvalTick <= 0L) return@LaunchedEffect
+    LaunchedEffect(mathEvalRequests) {
+      mathEvalRequests.collectLatest {
         delay(600L)
         val evalPageId = pendingMathEvalPageId ?: latestTargetPageId
-        val evalBinding = resolveBindingForPage(evalPageId) ?: return@LaunchedEffect
-        if (evalBinding.isReadOnly) return@LaunchedEffect
-        val allStrokes = persistedStrokesFrom(evalBinding.canvasStateHolder)
+        val evalBinding = resolveBindingForPage(evalPageId) ?: return@collectLatest
+        if (evalBinding.isReadOnly) return@collectLatest
+        // Cheap bounds-only pre-filter on the UI thread: a trailing "=" needs the two newest
+        // strokes to be short horizontal bars. Previously ALL page strokes were converted
+        // (native point extraction) on the main thread after every 600 ms writing pause,
+        // freezing input at the start of the next word on dense pages.
+        val entries = evalBinding.canvasStateHolder.allStrokesSorted()
+        if (entries.size < 2) {
+            activeLiveMathBanner = null
+            return@collectLatest
+        }
+        val newest = entries[entries.size - 1].bounds
+        val previous = entries[entries.size - 2].bounds
+        fun looksLikeBar(b: DocRect): Boolean =
+            b.widthPt in 6f..50f && b.heightPt <= maxOf(9f, b.widthPt * 0.5f)
+        if (!looksLikeBar(newest) || !looksLikeBar(previous)) {
+            activeLiveMathBanner = null
+            return@collectLatest
+        }
+        val bandCenterY = (newest.centerYPt + previous.centerYPt) * 0.5f
+        val holder = evalBinding.canvasStateHolder
+        val allStrokes = entries
+            .filter { kotlin.math.abs(it.bounds.centerYPt - bandCenterY) <= 120f }
+            .map { entry ->
+                StrokeBinarySerializer.fromIndexedDryStroke(
+                    entry = entry,
+                    brushConfig = brushConfig,
+                    shapeMeta = holder.getShapeMeta(entry.id)
+                )
+            }
         val triggerCtx = withContext(Dispatchers.Default) {
             EqualsGestureDetector.detectTrailingEquals(allStrokes, evalBinding.pageId)
         }
         if (triggerCtx == null) {
             activeLiveMathBanner = null
-            return@LaunchedEffect
+            return@collectLatest
         }
         val exprStrokes = allStrokes.filter { it.id in triggerCtx.expressionStrokeIds }
         val segmentedLine = OcrLineSegmenter().buildSingleLineForRecognition(exprStrokes)
@@ -3690,6 +3725,7 @@ private fun NotebookPagePane(
         } else {
             null
         }
+      }
     }
 
     fun plotFunctionFromLatexObject(binding: ActivePageBinding, latexObj: PageObject.LatexObject) {
@@ -5114,7 +5150,7 @@ private fun NotebookPagePane(
             onStrokeCommittedInPage = { pageId ->
                 if (benchmarkStrokeCount == 0) {
                     pendingMathEvalPageId = pageId ?: target.pageId
-                    mathEvalTick++
+                    mathEvalRequests.tryEmit(Unit)
                 }
             },
             lassoClipboard = lassoClipboard,
@@ -6132,7 +6168,9 @@ private fun NotebookPagePane(
                 transformMatrix.setTransform(scale = nextScale, panXPx = nextPanX, panYPx = nextPanY)
                 dryInkRasterCache.onGestureSettled(transformMatrix.scale)
                 syncZoomPercentFromMatrix()
-                bumpOverlayTransformTickIfVisible()
+                // Always bump: the minimap frame depends on this tick, and the conditional
+                // bumpOverlayTransformTickIfVisible() skips ink-only pages.
+                viewportTransformTick++
                 externalDrawTick++
                 if (hasHydratedPageContent && benchmarkStrokeCount == 0) viewportSaveTick++
             }
@@ -6809,8 +6847,8 @@ internal fun CanvasTopToolbar(
         (0.2126f * surf.red + 0.7152f * surf.green + 0.0722f * surf.blue) < 0.35f
 
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomStart = 0.dp, bottomEnd = 10.dp),
+        modifier = modifier.fillMaxWidth(),
+        shape = RectangleShape,
         color = if (isDarkSurface) {
             surfacePalette.groupedCardBackground.copy(alpha = 0.97f)
         } else {
@@ -6828,13 +6866,21 @@ internal fun CanvasTopToolbar(
             }
         )
     ) {
+        // Full-width bar split into three groups (navigation | zoom | actions) laid out with
+        // SpaceBetween; the left group takes the flexible weight so the title ellipsizes first
+        // when the search field expands.
         Row(
             modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+          Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
+          ) {
             IconButton(
                 onClick = onBackToShelf,
                 modifier = Modifier.size(34.dp)
@@ -6863,13 +6909,7 @@ internal fun CanvasTopToolbar(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.88f),
                 onQuickSyncTriggered = onCloudQuickSyncTriggered
             )
-
-            VerticalDivider(
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .padding(horizontal = 4.dp)
-                    .height(18.dp)
-            )
+          }
 
             Surface(
                 shape = CircleShape,
@@ -6913,13 +6953,11 @@ internal fun CanvasTopToolbar(
                 }
             }
 
-            VerticalDivider(
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .padding(horizontal = 4.dp)
-                    .height(18.dp)
-            )
-
+          Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+          ) {
             Surface(
                 onClick = {
                     onUserInteraction()
@@ -6992,6 +7030,7 @@ internal fun CanvasTopToolbar(
                 onTriggerAiDeepIndex = searchUiState.onTriggerAiDeepIndex,
                 onClose = searchUiState.onClose
             )
+          }
         }
     }
 }
