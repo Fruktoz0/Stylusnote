@@ -77,25 +77,27 @@ fun InNotebookSearchToolbarSection(
         Surface(
             onClick = onOpen,
             modifier = modifier.testTag("in_notebook_search_trigger"),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .widthIn(min = 152.dp)
+                    .padding(horizontal = 16.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Keresés a jegyzetben",
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(18.dp)
                 )
                 Text(
                     text = "Keresés",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -146,8 +148,8 @@ fun InNotebookSearchToolbarSection(
             )
             Box(
                 modifier = Modifier
-                    .widthIn(min = 116.dp, max = 190.dp)
-                    .padding(horizontal = 3.dp, vertical = 4.dp),
+                    .widthIn(min = 160.dp, max = 240.dp)
+                    .padding(horizontal = 4.dp, vertical = 5.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (query.isEmpty()) {

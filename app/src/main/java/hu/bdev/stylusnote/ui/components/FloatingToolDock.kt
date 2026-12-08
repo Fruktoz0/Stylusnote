@@ -61,6 +61,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -230,6 +232,12 @@ fun FloatingToolDock(
         )
     }
 
+    val attachedBottomLineColor = if (isDarkTheme) {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.80f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         Surface(
             modifier = Modifier
@@ -245,6 +253,19 @@ fun FloatingToolDock(
                 .onGloballyPositioned { coords -> onDockBoundsChanged(coords.boundsInParent()) }
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .animateContentSize()
+                .drawWithContent {
+                    drawContent()
+                    if (isAttachedUnderTopToolbar && !isDragging) {
+                        val strokeW = 1.5.dp.toPx()
+                        val y = size.height - strokeW * 0.5f
+                        drawLine(
+                            color = attachedBottomLineColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = strokeW
+                        )
+                    }
+                }
                 .testTag("floating_tool_dock_surface"),
             shape = RectangleShape,
             tonalElevation = 5.dp,
@@ -254,9 +275,9 @@ fun FloatingToolDock(
                 else -> 6.dp
             },
             color = if (isDarkTheme) {
-                surfacePalette.groupedCardBackground.copy(alpha = 0.97f)
+                surfacePalette.groupedCardBackground
             } else {
-                MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+                MaterialTheme.colorScheme.surface
             },
             border = if (isAttachedUnderTopToolbar && !isDragging) null else BorderStroke(
                 width = 1.dp,

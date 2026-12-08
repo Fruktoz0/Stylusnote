@@ -3544,6 +3544,58 @@ private fun NotebookPagePane(
                 transformMatrix.setTransform(scale = fitScale, panXPx = panX, panYPx = panY)
                 manager.getReadyRuntime(slot.pageId)?.dryInkRasterCache?.onGestureSettled(fitScale)
             }
+        } else if (paperConfig.canvasMode == CanvasMode.INFINITE_CANVAS) {
+            // Re-center horizontally on content in the current vertical band and restore 100%
+            // zoom without snapping back to the top/start of the infinite canvas.
+            val centerDoc = transformMatrix.screenToDoc(
+                viewportSize.width * 0.5f,
+                viewportSize.height * 0.5f
+            )
+            val bandHalfH = (viewportSize.height / transformMatrix.scale.coerceAtLeast(0.1f)) * 0.6f
+            val bandTop = centerDoc.yPt - bandHalfH
+            val bandBottom = centerDoc.yPt + bandHalfH
+
+            val fitScale = if (transformMatrix.baseFitScale > 0f) {
+                transformMatrix.baseFitScale
+            } else {
+                transformMatrix.fitPageToViewport(
+                    pageWidthPt = paperConfig.pageDimensions.widthPt,
+                    pageHeightPt = paperConfig.pageDimensions.heightPt,
+                    viewportWidthPx = viewportSize.width.toFloat(),
+                    viewportHeightPx = viewportSize.height.toFloat(),
+                    paddingPx = paddingPx
+                )
+                transformMatrix.scale
+            }
+
+            var minL = Float.POSITIVE_INFINITY
+            var maxR = Float.NEGATIVE_INFINITY
+            for (s in canvasStateHolder.allStrokesSorted()) {
+                val b = s.bounds
+                if (b.bottomPt >= bandTop && b.topPt <= bandBottom) {
+                    if (b.leftPt < minL) minL = b.leftPt
+                    if (b.rightPt > maxR) maxR = b.rightPt
+                }
+            }
+            for (o in canvasStateHolder.allPageObjects()) {
+                val b = o.bounds
+                if (b.bottomPt >= bandTop && b.topPt <= bandBottom) {
+                    if (b.leftPt < minL) minL = b.leftPt
+                    if (b.rightPt > maxR) maxR = b.rightPt
+                }
+            }
+            val targetXPt = if (minL.isFinite() && maxR.isFinite()) {
+                (minL + maxR) * 0.5f
+            } else {
+                centerDoc.xPt
+            }
+            val targetYPt = centerDoc.yPt
+            transformMatrix.setTransform(
+                scale = fitScale,
+                panXPx = viewportSize.width * 0.5f - targetXPt * fitScale,
+                panYPx = viewportSize.height * 0.5f - targetYPt * fitScale
+            )
+            dryInkRasterCache.onGestureSettled(fitScale)
         } else {
             transformMatrix.fitPageToViewport(
                 pageWidthPt = paperConfig.pageDimensions.widthPt,
@@ -3555,7 +3607,7 @@ private fun NotebookPagePane(
             dryInkRasterCache.onGestureSettled(transformMatrix.scale)
         }
         syncZoomPercentFromMatrix()
-        bumpOverlayTransformTickIfVisible()
+        viewportTransformTick++
         externalDrawTick++
         if (hasHydratedPageContent && benchmarkStrokeCount == 0) viewportSaveTick++
     }
@@ -6850,9 +6902,9 @@ internal fun CanvasTopToolbar(
         modifier = modifier.fillMaxWidth(),
         shape = RectangleShape,
         color = if (isDarkSurface) {
-            surfacePalette.groupedCardBackground.copy(alpha = 0.97f)
+            surfacePalette.groupedCardBackground
         } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+            MaterialTheme.colorScheme.surface
         },
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 2.dp,
@@ -6906,11 +6958,15 @@ internal fun CanvasTopToolbar(
             CloudSyncStatusBadgeButton(
                 onOpenSettingsDialog = onOpenCloudBackupDialog,
                 size = 30.dp,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.88f),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 onQuickSyncTriggered = onCloudQuickSyncTriggered
             )
           }
 
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -6952,6 +7008,22 @@ internal fun CanvasTopToolbar(
                     }
                 }
             }
+
+            InNotebookSearchToolbarSection(
+                isOpen = searchUiState.isOpen,
+                query = searchUiState.query,
+                activeMatchIndex = searchUiState.activeMatchIndex,
+                matchesCount = searchUiState.matchesCount,
+                indexState = searchUiState.indexState,
+                canRunAiDeepIndex = searchUiState.canRunAiDeepIndex,
+                onOpen = searchUiState.onOpen,
+                onQueryChange = searchUiState.onQueryChange,
+                onPreviousMatch = searchUiState.onPreviousMatch,
+                onNextMatch = searchUiState.onNextMatch,
+                onTriggerAiDeepIndex = searchUiState.onTriggerAiDeepIndex,
+                onClose = searchUiState.onClose
+            )
+          }
 
           Row(
             modifier = Modifier.weight(1f),
@@ -7015,21 +7087,6 @@ internal fun CanvasTopToolbar(
                         }
                 )
             }
-
-            InNotebookSearchToolbarSection(
-                isOpen = searchUiState.isOpen,
-                query = searchUiState.query,
-                activeMatchIndex = searchUiState.activeMatchIndex,
-                matchesCount = searchUiState.matchesCount,
-                indexState = searchUiState.indexState,
-                canRunAiDeepIndex = searchUiState.canRunAiDeepIndex,
-                onOpen = searchUiState.onOpen,
-                onQueryChange = searchUiState.onQueryChange,
-                onPreviousMatch = searchUiState.onPreviousMatch,
-                onNextMatch = searchUiState.onNextMatch,
-                onTriggerAiDeepIndex = searchUiState.onTriggerAiDeepIndex,
-                onClose = searchUiState.onClose
-            )
           }
         }
     }
