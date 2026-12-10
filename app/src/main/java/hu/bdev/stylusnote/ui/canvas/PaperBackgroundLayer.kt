@@ -361,6 +361,43 @@ object PaperBackgroundRenderer {
      * offscreen bitmap whose origin (0, 0) corresponds to document origin scaled by [pageScale].
      */
     @Synchronized
+    fun drawInfiniteRegionForPdf(
+        canvas: Canvas,
+        boundsPt: DocRect,
+        paperConfig: PagePaperConfig,
+        palette: StylusSurfacePalette
+    ) {
+        if (boundsPt.isEmpty) return
+        configurePaints(scale = 1.0f, palette = palette)
+        canvas.drawRect(
+            boundsPt.leftPt,
+            boundsPt.topPt,
+            boundsPt.rightPt,
+            boundsPt.bottomPt,
+            paperFillPaint
+        )
+        val clipSave = canvas.save()
+        try {
+            canvas.clipRect(
+                boundsPt.leftPt,
+                boundsPt.topPt,
+                boundsPt.rightPt,
+                boundsPt.bottomPt
+            )
+            drawTemplatePattern(
+                canvas = canvas,
+                pageBounds = boundsPt,
+                clippedRect = boundsPt,
+                scale = 1.0f,
+                paperConfig = paperConfig,
+                isInfinite = true
+            )
+        } finally {
+            canvas.restoreToCount(clipSave)
+        }
+    }
+
+    @Synchronized
     fun drawFixedPageIntoBitmapCanvas(
         canvas: Canvas,
         pageScale: Float,

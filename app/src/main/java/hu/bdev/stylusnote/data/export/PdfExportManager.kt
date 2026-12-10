@@ -22,6 +22,7 @@ import hu.bdev.stylusnote.ui.canvas.PaperBackgroundRenderer
 import hu.bdev.stylusnote.ui.theme.StylusSurfacePalette
 import java.io.OutputStream
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -208,7 +209,6 @@ class PdfExportManager(
     ) {
         require(pages.isNotEmpty()) { "Legalább egy exportálandó oldal szükséges." }
 
-        val expandedPages = pages.flatMap { InfiniteCanvasPdfPaginator.paginateInfinitePageForPdf(it) }
         val pdfDocument = PdfDocument()
         try {
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -225,7 +225,48 @@ class PdfExportManager(
                 initialPanYPx = 0f
             )
 
-            for ((index, exportPage) in expandedPages.withIndex()) {
+            for ((index, exportPage) in pages.withIndex()) {
+                if (exportPage.paperConfig.canvasMode == CanvasMode.INFINITE_CANVAS) {
+                    val layout = InfiniteCanvasPdfPaginator.computeContinuousPdfLayout(
+                        strokes = exportPage.strokes,
+                        objects = exportPage.objects,
+                        fallbackDimensions = exportPage.paperConfig.pageDimensions
+                    )
+                    val pageWidth = ceil(layout.pdfWidthPt).toInt().coerceIn(72, 14_400)
+                    val pageHeight = ceil(layout.pdfHeightPt).toInt().coerceIn(72, 14_400)
+                    val pageInfo = PdfDocument.PageInfo.Builder(
+                        pageWidth,
+                        pageHeight,
+                        index + 1
+                    ).create()
+                    val page = pdfDocument.startPage(pageInfo)
+                    val canvas = page.canvas
+                    val saveId = canvas.save()
+                    try {
+                        canvas.scale(layout.scale, layout.scale)
+                        canvas.translate(layout.translateXPt, layout.translateYPt)
+                        PaperBackgroundRenderer.drawInfiniteRegionForPdf(
+                            canvas = canvas,
+                            boundsPt = layout.contentBoundsPt,
+                            paperConfig = exportPage.paperConfig,
+                            palette = lightExportPalette
+                        )
+                        CanvasPageVectorRenderer.drawPageForegroundLayers(
+                            canvas = canvas,
+                            strokes = exportPage.strokes,
+                            objects = exportPage.objects,
+                            liveInkStrokesById = exportPage.liveInkStrokesById,
+                            isOledMode = false,
+                            context = context,
+                            fillPaint = fillPaint
+                        )
+                    } finally {
+                        canvas.restoreToCount(saveId)
+                    }
+                    pdfDocument.finishPage(page)
+                    continue
+                }
+
                 val dims: PageDimensionsPt = exportPage.paperConfig.pageDimensions
                 val pageWidth = dims.widthPt.roundToInt().coerceAtLeast(72)
                 val pageHeight = dims.heightPt.roundToInt().coerceAtLeast(72)

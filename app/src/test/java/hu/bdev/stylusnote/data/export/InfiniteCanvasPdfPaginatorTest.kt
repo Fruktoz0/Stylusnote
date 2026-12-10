@@ -106,6 +106,60 @@ class InfiniteCanvasPdfPaginatorTest {
     }
 
     @Test
+    fun continuousPdfLayoutFallsBackToA4WhenCanvasIsEmpty() {
+        val layout = InfiniteCanvasPdfPaginator.computeContinuousPdfLayout(
+            strokes = emptyList(),
+            objects = emptyList(),
+            fallbackDimensions = PageDimensionsPt.A4_PORTRAIT
+        )
+        assertTrue(layout.isEmptyFallback)
+        assertEquals(PageDimensionsPt.A4_PORTRAIT.widthPt, layout.pdfWidthPt, 0.01f)
+        assertEquals(PageDimensionsPt.A4_PORTRAIT.heightPt, layout.pdfHeightPt, 0.01f)
+        assertEquals(1.0f, layout.scale, 1e-5f)
+        assertEquals(0f, layout.translateXPt, 0.01f)
+        assertEquals(0f, layout.translateYPt, 0.01f)
+    }
+
+    @Test
+    fun continuousPdfLayoutWrapsNegativeAndWideBoundsWithPaddingOnSingleSheet() {
+        val strokes = listOf(
+            lineStroke("neg", -120f, -60f, 80f, 40f),
+            lineStroke("far", 900f, 1100f, 1280f, 1400f)
+        )
+        // Expected union before stroke pad: x in [-120..1280], y in [-60..1400]
+        // Each stroke has sizePt=2.0f -> pad = 1.0f -> x in [-121..1281] (w=1402), y in [-61..1401] (h=1462)
+        // Plus 40 pt padding on all sides => contentWidth = 1482, contentHeight = 1542
+        val layout = InfiniteCanvasPdfPaginator.computeContinuousPdfLayout(
+            strokes = strokes,
+            objects = emptyList()
+        )
+        assertTrue(!layout.isEmptyFallback)
+        assertEquals(1.0f, layout.scale, 1e-5f)
+        assertEquals(1482f, layout.pdfWidthPt, 0.1f)
+        assertEquals(1542f, layout.pdfHeightPt, 0.1f)
+        assertEquals(161f, layout.translateXPt, 0.1f)
+        assertEquals(101f, layout.translateYPt, 0.1f)
+        assertEquals(-161f, layout.contentBoundsPt.leftPt, 0.1f)
+        assertEquals(1321f, layout.contentBoundsPt.rightPt, 0.1f)
+    }
+
+    @Test
+    fun continuousPdfLayoutScalesDownProportionallyAt14400PtCap() {
+        val wideStrokes = listOf(
+            lineStroke("s1", 0f, 0f, 28720f, 100f)
+        )
+        // Union with pad=1 -> x in [-1..28721] -> + 80 pt margin = 28802 pt width
+        val layout = InfiniteCanvasPdfPaginator.computeContinuousPdfLayout(
+            strokes = wideStrokes,
+            objects = emptyList()
+        )
+        assertTrue(layout.scale < 1.0f)
+        assertEquals(14_400f, layout.pdfWidthPt, 0.5f)
+        assertTrue(layout.pdfHeightPt <= 14_400f)
+        assertEquals(14_400f / layout.contentBoundsPt.widthPt, layout.scale, 1e-5f)
+    }
+
+    @Test
     fun reflowInfiniteContentToFixedPagesPreservesAllStrokesInsideSheetBounds() {
         val strokes = listOf(
             lineStroke("a", -50f, -40f, 200f, 20f),

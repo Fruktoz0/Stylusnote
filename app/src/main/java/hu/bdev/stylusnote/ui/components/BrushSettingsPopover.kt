@@ -943,7 +943,9 @@ fun BrushSettingsPopover(
                                     valueRange = BrushConfig.MIN_BRUSH_SIZE_PT..BrushConfig.MAX_BRUSH_SIZE_PT
                                 )
                             }
+                        }
 
+                        if (!currentConfig.toolType.isEraser && currentConfig.toolType != BrushToolType.LASSO) {
                             // Stage 1 Essential 2: Quick Colors (+ Stage 2 HSV Wheel & HEX when expanded)
                             StudioSectionCard {
                                 Row(
@@ -1076,6 +1078,7 @@ fun BrushSettingsPopover(
                                     }
                                 }
                             }
+                        }
 
                             // Stage 2 Only: Opacity + 1-Euro Stabilization + Presets + Pressure Curve + Hold-to-Snap
                             if (showFullSections &&
@@ -1536,7 +1539,6 @@ fun BrushSettingsPopover(
                                 }
                                 }
                             }
-                        }
                     }
 
                     // Dynamic outer-bottom corner grip positioned according to opening direction.

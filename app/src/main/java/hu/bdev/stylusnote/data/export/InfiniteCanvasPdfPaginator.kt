@@ -36,6 +36,68 @@ object InfiniteCanvasPdfPaginator {
     private const val STROKE_HISTOGRAM_WEIGHT: Int = 1
     private const val OBJECT_HISTOGRAM_WEIGHT: Int = 25
 
+    const val CONTINUOUS_PDF_PADDING_PT: Float = 40f
+    const val PDF_MAX_PAGE_DIMENSION_PT: Float = 14_400f
+
+    /**
+     * Exact single-page vector PDF layout for [CanvasMode.INFINITE_CANVAS] notes:
+     * fits the union content bounds + padding on one vector sheet, scaling down proportionally
+     * only if the sheet would exceed the PDF 200×200 in (`14 400 pt`) page dimension cap.
+     */
+    data class ContinuousPdfCanvasLayout(
+        val contentBoundsPt: DocRect,
+        val pdfWidthPt: Float,
+        val pdfHeightPt: Float,
+        val scale: Float,
+        val translateXPt: Float,
+        val translateYPt: Float,
+        val isEmptyFallback: Boolean
+    )
+
+    fun computeContinuousPdfLayout(
+        strokes: List<PersistedStrokeRecord>,
+        objects: List<PageObject>,
+        fallbackDimensions: PageDimensionsPt = PageDimensionsPt.A4_PORTRAIT,
+        paddingPt: Float = CONTINUOUS_PDF_PADDING_PT,
+        maxPageDimensionPt: Float = PDF_MAX_PAGE_DIMENSION_PT
+    ): ContinuousPdfCanvasLayout {
+        val bounds = computeContentBounds(strokes, objects)
+        if (bounds == null) {
+            val w = fallbackDimensions.widthPt.coerceIn(72f, maxPageDimensionPt)
+            val h = fallbackDimensions.heightPt.coerceIn(72f, maxPageDimensionPt)
+            return ContinuousPdfCanvasLayout(
+                contentBoundsPt = DocRect(0f, 0f, w, h),
+                pdfWidthPt = w,
+                pdfHeightPt = h,
+                scale = 1.0f,
+                translateXPt = 0f,
+                translateYPt = 0f,
+                isEmptyFallback = true
+            )
+        }
+
+        val paddedBounds = bounds.inflate(paddingPt)
+        val contentWidth = paddedBounds.widthPt.coerceAtLeast(72f)
+        val contentHeight = paddedBounds.heightPt.coerceAtLeast(72f)
+        val maxDim = max(contentWidth, contentHeight)
+        val scale = if (maxDim > maxPageDimensionPt) {
+            maxPageDimensionPt / maxDim
+        } else {
+            1.0f
+        }
+        val pdfWidthPt = (contentWidth * scale).coerceIn(72f, maxPageDimensionPt)
+        val pdfHeightPt = (contentHeight * scale).coerceIn(72f, maxPageDimensionPt)
+        return ContinuousPdfCanvasLayout(
+            contentBoundsPt = paddedBounds,
+            pdfWidthPt = pdfWidthPt,
+            pdfHeightPt = pdfHeightPt,
+            scale = scale,
+            translateXPt = -bounds.leftPt + paddingPt,
+            translateYPt = -bounds.topPt + paddingPt,
+            isEmptyFallback = false
+        )
+    }
+
     /**
      * Computes the exact union bounding box across all strokes and foreground objects (excluding
      * PDF background placeholders). Returns `null` if the page is completely empty.
